@@ -18,9 +18,16 @@ interface InvoiceModalProps {
 }
 
 const formatAmount = (value: number) => value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const quantityUnitKeys = {
+    كارتون: 'invoice.unit_carton',
+    قطعة: 'invoice.unit_piece',
+    كيس: 'invoice.unit_bag',
+    سطلة: 'invoice.unit_bucket',
+    وحدة: 'invoice.unit_custom'
+} as const;
 
 export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSetting = true }: InvoiceModalProps) => {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
 
     const systemConfigs = db.vehicleConfig;
 
@@ -39,6 +46,37 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
     };
 
     if (!order) return null;
+
+    const quantityLocale = i18n.resolvedLanguage === 'tkm' ? 'tk' : i18n.resolvedLanguage;
+    const quantityFormat = new Intl.NumberFormat(quantityLocale, { maximumFractionDigits: 6 });
+    const renderLineQuantity = (value: number) => (
+        <>
+            <bdi className="tabular-nums print:hidden">{quantityFormat.format(value)}</bdi>
+            <span className="hidden print:inline">{value}</span>
+        </>
+    );
+    const productsById = new Map(db.products.map(product => [String(product.id), product]));
+    const invoiceLines = sortOrderItemsByProductCode(order.items).map(item => {
+        const product = productsById.get(String(item.productId));
+        const isUnitPriced = !!(item.isSpecialRequest || item.productPaintType) || isUnitPricedProduct(product, db.categories, item.productSaleMode);
+        const unit = item.isSpecialRequest ? 'وحدة' : item.productPaintType ? 'سطلة' : getProductUnit(product, db.categories, item.productSaleMode);
+        const quantity = Number(item.quantityCartons || 0);
+        const metersPerCarton = Number(item.productMetersPerCarton ?? product?.metersPerCarton ?? 0);
+        const cartonMeters = isUnitPriced ? 0 : quantity * metersPerCarton;
+        const looseMeters = isUnitPriced ? 0 : Number(item.quantityMeters || 0);
+        const unitPriceMeter = metersPerCarton > 0 ? item.unitPriceCarton / metersPerCarton : item.unitPriceMeter || 0;
+
+        return { item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, unitPriceMeter };
+    });
+    const unitTotals: Record<keyof typeof quantityUnitKeys, number> = { كارتون: 0, قطعة: 0, كيس: 0, سطلة: 0, وحدة: 0 };
+    let cartonMetersTotal = 0;
+    let looseMetersTotal = 0;
+    for (const line of invoiceLines) {
+        unitTotals[line.unit] += line.quantity;
+        cartonMetersTotal += line.cartonMeters;
+        looseMetersTotal += line.looseMeters;
+    }
+    const quantityUnits = (Object.keys(quantityUnitKeys) as Array<keyof typeof quantityUnitKeys>).filter(unit => unitTotals[unit] > 0);
 
     return createPortal(
         <>
@@ -165,8 +203,8 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                 }
                 `}
             </style>
-            <div id="invoice-modal" className={`fixed inset-0 z-[999] bg-black/60 flex items-center justify-center p-4 backdrop-blur-sm animate-fade-in print:animate-none print:p-0 print:static print:bg-white print:block print:h-auto print:overflow-visible ${printMode === 'no-price' ? 'print-no-price' : ''}`}>
-                <div className="invoice-dialog bg-white w-full max-w-3xl rounded-[2.5rem] shadow-2xl overflow-hidden flex flex-col max-h-[90vh] print:max-h-none print:h-auto print:shadow-none print:rounded-none print:w-full print:block print:relative print:overflow-visible">
+            <div id="invoice-modal" className={`fixed inset-0 z-[999] bg-black/60 flex items-center justify-center p-2 sm:p-4 backdrop-blur-sm animate-fade-in print:animate-none print:p-0 print:static print:bg-white print:block print:h-auto print:overflow-visible ${printMode === 'no-price' ? 'print-no-price' : ''}`}>
+                <div className="invoice-dialog bg-white w-full max-w-5xl rounded-2xl sm:rounded-[2rem] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] print:max-h-none print:h-auto print:shadow-none print:rounded-none print:w-full print:block print:relative print:overflow-visible">
 
                     {/* Letterhead remains in document flow to avoid covering invoice rows. */}
                     {systemConfigs.printHeaderUrl && (
@@ -175,7 +213,7 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                         </div>
                     )}
 
-                    <div className={`bg-[#0e3c63] p-6 flex justify-between items-center text-white shrink-0 print:hidden`}>
+                    <div className="bg-[#0e3c63] px-4 py-3 sm:p-6 flex justify-between items-center text-white shrink-0 print:hidden">
                         <div className="flex items-center gap-4">
                             <div className="bg-white/20 p-3 rounded-2xl backdrop-blur-md">
                                 <Package size={24} />
@@ -185,12 +223,12 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                 <p className="text-blue-200 text-[10px] font-bold uppercase tracking-widest">{t('invoice.preview_subtitle')}</p>
                             </div>
                         </div>
-                        <button onClick={onClose} className="bg-white/10 hover:bg-red-500 p-2.5 rounded-xl transition-all">
+                        <button type="button" aria-label={t('invoice.close')} onClick={onClose} className="bg-white/10 hover:bg-red-500 p-2.5 rounded-xl transition-all">
                             <X size={20} />
                         </button>
                     </div>
 
-                    <div className="flex-1 overflow-y-auto p-8 print:overflow-visible print-content-wrapper">
+                    <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-8 print:overflow-visible print-content-wrapper">
 
                         {/* Formal Invoice Header Design (User Requested) */}
                         <div className="invoice-heading mb-8 print:mb-4 border-b pb-4 print:pb-2 border-gray-200 print:border-black">
@@ -199,7 +237,7 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                 <h1 className="text-xl font-black text-black inline-block border-b-2 border-black pb-1">{t('invoice.invoice_title')}</h1>
                             </div>
 
-                            <div className="invoice-meta flex justify-between items-start dir-rtl px-4 print:px-0">
+                            <div className="invoice-meta flex justify-between items-start gap-3 dir-rtl px-1 sm:px-4 print:px-0">
 
                                 {/* Right Side: Agent Info */}
                                 <div className="space-y-1 text-right">
@@ -236,29 +274,58 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                             </div>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-4 mb-8 print:hidden">
-                            <div className="bg-gray-50 p-4 rounded-2xl text-center border border-gray-100">
+                        <div className="grid grid-cols-3 gap-1.5 sm:gap-4 mb-4 print:hidden">
+                            <div className="bg-gray-50 px-1 py-2 sm:p-4 rounded-xl sm:rounded-2xl text-center border border-gray-100">
                                 <p className="text-[10px] font-black text-gray-400 uppercase mb-1">{t('invoice.total_amount')}</p>
-                                <p className="text-xl font-black font-mono text-gray-800">${formatAmount(order.totalAmount || 0)}</p>
+                                <p dir="ltr" className="text-xs sm:text-xl font-black font-mono text-gray-800">${formatAmount(order.totalAmount || 0)}</p>
                             </div>
-                            <div className="bg-emerald-50 p-4 rounded-2xl text-center border border-emerald-100 text-emerald-700">
+                            <div className="bg-emerald-50 px-1 py-2 sm:p-4 rounded-xl sm:rounded-2xl text-center border border-emerald-100 text-emerald-700">
                                 <p className="text-[10px] font-black uppercase mb-1 opacity-70">{t('invoice.paid_amount')}</p>
-                                <p className="text-xl font-black font-mono">${formatAmount(order.paidAmount || 0)}</p>
+                                <p dir="ltr" className="text-xs sm:text-xl font-black font-mono">${formatAmount(order.paidAmount || 0)}</p>
                             </div>
-                            <div className="bg-red-50 p-4 rounded-2xl text-center border border-red-100 text-red-700">
+                            <div className="bg-red-50 px-1 py-2 sm:p-4 rounded-xl sm:rounded-2xl text-center border border-red-100 text-red-700">
                                 <p className="text-[10px] font-black uppercase mb-1 opacity-70">{t('invoice.remaining_amount')}</p>
-                                <p className="text-xl font-black font-mono">${formatAmount((order.totalAmount || 0) - (order.paidAmount || 0))}</p>
+                                <p dir="ltr" className="text-xs sm:text-xl font-black font-mono">${formatAmount((order.totalAmount || 0) - (order.paidAmount || 0))}</p>
                             </div>
                         </div>
 
-                        <div className="invoice-table-wrapper border border-gray-200 print:border-black rounded-3xl print:rounded-none overflow-hidden mb-6">
-                            <table className="invoice-table w-full text-right border-collapse">
+                        <dl className="mb-4 grid grid-cols-2 overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 text-[#0e3c63] sm:grid-cols-[1.5fr_1fr_1fr] print:hidden">
+                            <div className="col-span-2 border-b border-slate-200 px-3 py-2.5 sm:col-span-1 sm:border-b-0 sm:px-4 sm:py-3">
+                                <dt className="mb-1 text-xs font-bold text-slate-600">{t('invoice.quantity_per_unit')}</dt>
+                                <dd className="flex flex-wrap gap-x-4 gap-y-1">
+                                    {quantityUnits.length === 0 ? <span className="text-slate-500">—</span> : quantityUnits.map(unit => (
+                                        <span key={unit} className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
+                                            <bdi className="text-base font-black tabular-nums sm:text-lg">{quantityFormat.format(unitTotals[unit])}</bdi>
+                                            <span className="text-xs font-bold">{t(quantityUnitKeys[unit])}</span>
+                                        </span>
+                                    ))}
+                                </dd>
+                            </div>
+                            <div className="px-3 py-2.5 sm:border-s sm:border-slate-200 sm:px-4 sm:py-3">
+                                <dt className="mb-1 text-xs font-bold text-slate-600">{t('invoice.carton_meters_total')}</dt>
+                                <dd className="text-base font-black tabular-nums sm:text-lg">
+                                    <bdi>{quantityFormat.format(cartonMetersTotal)}</bdi> <span className="text-xs">{t('invoice.unit_meter')}</span>
+                                </dd>
+                            </div>
+                            <div className="border-s border-slate-200 bg-blue-50 px-3 py-2.5 sm:px-4 sm:py-3">
+                                <dt className="mb-1 text-xs font-bold text-slate-600">{t('invoice.th_total_meters')}</dt>
+                                <dd className="text-base font-black tabular-nums sm:text-lg">
+                                    <bdi>{quantityFormat.format(cartonMetersTotal + looseMetersTotal)}</bdi> <span className="text-xs">{t('invoice.unit_meter')}</span>
+                                </dd>
+                            </div>
+                        </dl>
+
+                        <div role="region" aria-label={t('invoice.invoice_title')} tabIndex={0} className="invoice-table-wrapper border border-gray-200 print:border-black rounded-2xl print:rounded-none overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0e3c63] mb-6">
+                            <table className="invoice-table w-full min-w-[44rem] print:min-w-0 text-start border-collapse">
                                 <thead className="bg-gray-50 print:bg-gray-100 border-b print:border-black">
-                                    <tr className="text-gray-500 print:text-black font-black text-[10px] uppercase">
+                                    <tr className="text-slate-600 print:text-black font-black text-[11px] uppercase">
                                         <th className="p-3 print:p-1.5 w-10 text-center">{t('invoice.th_seq')}</th>
                                         <th className="p-3 print:p-1.5">{t('invoice.th_code')}</th>
                                         <th className="p-3 print:p-1.5">{t('invoice.th_dimensions')}</th>
-                                        <th className="p-3 print:p-1.5 text-center">العدد / الوحدة</th>
+                                        <th className="p-3 print:p-1.5 text-center">
+                                            <span className="print:hidden">{t('invoice.quantity_per_unit')}</span>
+                                            <span className="hidden print:inline">العدد / الوحدة</span>
+                                        </th>
                                         <th className="p-3 print:p-1.5 text-center">{t('invoice.th_individual_meters')}</th>
                                         <th className="p-3 print:p-1.5 text-center">{t('invoice.th_meters_per_carton')}</th>
                                         <th className="p-3 print:p-1.5 text-center">{t('invoice.th_total_meters')}</th>
@@ -267,15 +334,7 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-gray-100 print:divide-gray-400">
-                                    {sortOrderItemsByProductCode(order.items).map((item, index) => {
-                                        const product = db.products.find((p: any) => p.id === item.productId || String(p.id) === String(item.productId));
-                                        const isUnitPriced = !!item.isSpecialRequest || isUnitPricedProduct(product, db.categories, item.productSaleMode) || !!item.productPaintType;
-                                        const itemUnit = item.isSpecialRequest ? 'وحدة' : item.productPaintType ? 'سطلة' : getProductUnit(product, db.categories, item.productSaleMode);
-                                        const metersPerCarton = item.productMetersPerCarton ?? product?.metersPerCarton ?? 0;
-                                        const totalMeters = isUnitPriced ? 0 : (item.quantityCartons * metersPerCarton) + (item.quantityMeters || 0);
-                                        const unitPriceMeter = isUnitPriced ? 0 : (metersPerCarton > 0 ? (item.unitPriceCarton / metersPerCarton) : (item.unitPriceMeter || 0));
-
-                                        return (
+                                    {invoiceLines.map(({ item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, unitPriceMeter }, index) => (
                                         <React.Fragment key={item.id}>
                                             <tr className={`text-sm print:text-[11px] ${item.isSpecialRequest ? 'bg-amber-50 print:bg-white' : ''}`}>
                                                 <td className="p-3 print:p-1.5 text-center font-mono font-bold text-gray-400 print:text-black border-l print:border-gray-300">
@@ -289,20 +348,20 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-gray-500 print:text-black">{item.productPaintType || product?.paintType ? `${item.productPaintType || product?.paintType} — ${item.productDimensions}` : item.productDimensions}{item.paintColor && <p className="mt-1 text-xs font-bold text-[#0e3c63] whitespace-pre-line">الألوان: {item.paintColor}</p>}</td>
                                                 <td className="p-3 print:p-1.5 text-center font-bold">
-                                                    {isUnitPriced ? (
-                                                        <span>{item.quantityCartons} <span className="text-[10px] opacity-50">{itemUnit}</span></span>
-                                                    ) : (
-                                                        <span>{item.quantityCartons}</span>
-                                                    )}
+                                                    <span className="whitespace-nowrap">
+                                                        {renderLineQuantity(quantity)}{' '}
+                                                        <span className="text-[10px] text-slate-600 print:hidden">{t(quantityUnitKeys[unit])}</span>
+                                                        {isUnitPriced && <span className="hidden text-[10px] opacity-50 print:inline">{unit}</span>}
+                                                    </span>
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-mono">
-                                                    {isUnitPriced ? '-' : ((item.quantityMeters || 0) > 0 ? item.quantityMeters : '-')}
+                                                    {looseMeters > 0 ? renderLineQuantity(looseMeters) : '-'}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-mono">
-                                                    {isUnitPriced ? '-' : metersPerCarton}
+                                                    {isUnitPriced ? '-' : renderLineQuantity(metersPerCarton)}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-bold">
-                                                    {isUnitPriced ? '-' : totalMeters}
+                                                    {isUnitPriced ? '-' : renderLineQuantity(cartonMeters + looseMeters)}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-mono price-col">
                                                     {isUnitPriced ? (
@@ -326,8 +385,7 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                                 </tr>
                                             )}
                                         </React.Fragment>
-                                        );
-                                    })}
+                                    ))}
                                 </tbody>
                                 <tfoot className="bg-gray-50 print:bg-white border-t-2 print:border-black price-col">
                                     <tr className="print:text-[11px]">
@@ -356,14 +414,14 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                         </div>
                     )}
 
-                    <div className="p-6 border-t bg-gray-50 flex flex-wrap justify-end gap-3 shrink-0 sticky bottom-0 z-10 print:hidden">
-                        <Button onClick={onClose} variant="secondary" className="px-8 rounded-xl font-bold">{t('invoice.close')}</Button>
+                    <div className="p-3 sm:p-6 border-t bg-gray-50 flex flex-wrap justify-end gap-2 sm:gap-3 shrink-0 print:hidden">
+                        <Button onClick={onClose} variant="secondary" className="max-sm:px-2 text-xs sm:text-base sm:px-8 rounded-xl font-bold">{t('invoice.close')}</Button>
                         {canShowPrintButtons && (
                             <>
-                                <Button onClick={() => handlePrint('no-price')} className="px-8 bg-[#ff9800] hover:bg-[#e68a00] text-white rounded-xl font-black">
-                                    <Printer size={18} />{t('invoice.print_no_price')}</Button>
-                                <Button onClick={() => handlePrint('normal')} className="px-8 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl font-black">
-                                    <Printer size={18} />{t('invoice.print_a4')}</Button>
+                                <Button onClick={() => handlePrint('no-price')} className="max-sm:px-2 text-xs sm:text-base sm:px-8 bg-[#ff9800] hover:bg-[#e68a00] text-white rounded-xl font-black">
+                                    <Printer size={18} className="size-4 sm:size-[18px]" />{t('invoice.print_no_price')}</Button>
+                                <Button onClick={() => handlePrint('normal')} className="max-sm:px-2 text-xs sm:text-base sm:px-8 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl font-black">
+                                    <Printer size={18} className="size-4 sm:size-[18px]" />{t('invoice.print_a4')}</Button>
                             </>
                         )}
                     </div>
