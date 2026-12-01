@@ -1,3 +1,4 @@
+import { InstallAppButton } from '../components/shared/InstallAppButton';
 import i18n from 'i18next';
 const t = i18n.t.bind(i18n);
 
@@ -136,6 +137,7 @@ export const AgentLoginPage: React.FC<AgentLoginPageProps> = ({ onBack, onForgot
                             {isLoading ? t('login.verifying') : t('login.sign_in')}
                         </Button>
                     </form>
+                    <InstallAppButton className="mt-4" />
 
                     <div className="mt-10 pt-6 border-t border-gray-100 flex flex-col md:flex-row justify-between items-center text-sm text-gray-600 gap-2 opacity-70 hover:opacity-100 transition-opacity">
                         <div className="flex items-center gap-2 font-bold text-voga-primary">

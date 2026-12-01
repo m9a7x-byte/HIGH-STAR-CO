@@ -8,6 +8,9 @@ import './src/i18n'; // تهيئة نظام اللغات
 import './src/index.css';
 import './src/assets/fonts/fonts.css';
 import { TitleBar } from './src/components/TitleBar';
+import { registerPortalWorker } from './src/lib/webApp';
+
+void registerPortalWorker().catch(error => console.warn('Could not register the VOGA service worker', error));
 
 const root = createRoot(document.getElementById('root')!);
 root.render(

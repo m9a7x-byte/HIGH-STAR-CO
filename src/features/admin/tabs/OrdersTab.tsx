@@ -20,6 +20,7 @@ import { ProductionConfirmationModal } from '../../../components/shared/Producti
 import { formatDate } from '../../../lib/dateUtils';
 import { sortOrderItemsByProductCode } from '../../../lib/orderItems';
 import { getAdjustedProductPrices } from '../../../lib/pricing';
+import { calculateLineTotal, calculateOrderTotals, roundMoney } from '../../../lib/orderMoney';
 
 interface SpecialItemRow {
     id: string;
@@ -30,8 +31,7 @@ interface SpecialItemRow {
 
 type PriceEditScope = 'edit' | 'manual';
 type PriceField = 'unitPriceCarton' | 'unitPriceMeter';
-type PriceEditTarget = { scope: PriceEditScope; index: number; field: PriceField } | null;
-type PriceTrackedOrderItem = OrderItem & { priceAdjustmentNote?: string };
+type PriceEditTarget = { scope: PriceEditScope; itemId: OrderItem['id']; field: PriceField; value: string };
 
 const PRICE_CHANGE_PERCENTAGES = [5, 10];
 
@@ -54,8 +54,10 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
 
     // Edit Order State
     const [editingOrder, setEditingOrder] = useState<Order | null>(null);
-    const [editingOrderItems, setEditingOrderItems] = useState<PriceTrackedOrderItem[]>([]);
-    const [priceEditTarget, setPriceEditTarget] = useState<PriceEditTarget>(null);
+    const [editingOrderItems, setEditingOrderItems] = useState<OrderItem[]>([]);
+    const [priceEditTarget, setPriceEditTarget] = useState<PriceEditTarget | null>(null);
+    const [isOrderSaving, setIsOrderSaving] = useState(false);
+    const orderSaveInProgress = React.useRef(false);
     const [editCustomPricePercentage, setEditCustomPricePercentage] = useState('');
     const [discountValue, setDiscountValue] = useState<number>(0);
     const [discountType, setDiscountType] = useState<'FIXED' | 'PERCENT'>('FIXED');
@@ -181,6 +183,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
             toast.warning('فاتورة مغلقة', 'هذا الطلب مكتمل ومسدد بالكامل، لا يمكن تعديله نهائياً.');
             return;
         }
+        setPriceEditTarget(null);
         setEditingOrder(order);
         setEditingOrderItems(sortOrderItemsByProductCode(JSON.parse(JSON.stringify(order.items))));
         setDiscountValue(order.discountValue || 0);
@@ -214,40 +217,49 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
         onDeleteOrder(order);
     };
 
-    const handleSaveOrderChanges = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (editingOrder) {
-            try {
-                const canEditCompletedQuantities = userPermissions?.includes('UNLOCK_ORDERS') && unlockedOrders.has(editingOrder.id);
-                const isCompletedWithoutUnlock = editingOrder.productionStatus === ProductionStatus.COMPLETED && !canEditCompletedQuantities;
-                const originalItems = sortOrderItemsByProductCode(editingOrder.items as OrderItem[]);
-                const quantityChanged = editingOrderItems.some((item, idx) => {
-                    const original = originalItems[idx];
-                    return !original || original.quantityCartons !== item.quantityCartons || original.quantityMeters !== item.quantityMeters;
-                });
+    const closeOrderEditor = () => {
+        setPriceEditTarget(null);
+        setEditingOrder(null);
+        setEditingOrderItems([]);
+    };
 
-                if (isCompletedWithoutUnlock && quantityChanged) {
-                    toast.warning('الطلب مقفول', 'افتح القفل أولاً حتى تقدر تعدل الكمية.');
-                    return;
-                }
+    const handleSaveOrderChanges = async () => {
+        if (!editingOrder || !currentUser || orderSaveInProgress.current || priceEditTarget) return;
 
-                const updatedItemsSimple = editingOrderItems.map(i => ({
-                    productId: i.productId,
-                    paintColor: i.paintColor,
-                    productSaleMode: i.productSaleMode,
-                    productMetersPerCarton: i.productMetersPerCarton,
-                    qMeters: i.quantityMeters,
-                    qCartons: i.quantityCartons,
-                    isSpecialRequest: i.isSpecialRequest,
-                    specialRequestNote: i.specialRequestNote,
-                    unitPriceCarton: i.unitPriceCarton,
-                    unitPriceMeter: i.unitPriceMeter,
-                    priceAdjustmentNote: i.priceAdjustmentNote
-                }));
-                await db.updateOrder(currentUser!.id, editingOrder.id, updatedItemsSimple, 0, Number(discountValue), discountType);
-                toast.success('تم حفظ التغييرات بنجاح');
-                setEditingOrder(null);
-            } catch (e: any) { toast.error(e.message); }
+        const originalItems = sortOrderItemsByProductCode<OrderItem>(editingOrder.items);
+        const quantityChanged = editingOrderItems.length !== originalItems.length || editingOrderItems.some((item, idx) => {
+            const original = originalItems[idx];
+            return original.id !== item.id || original.quantityCartons !== item.quantityCartons || original.quantityMeters !== item.quantityMeters;
+        });
+        const canEditCompletedQuantities = userPermissions?.includes('UNLOCK_ORDERS') && unlockedOrders.has(editingOrder.id);
+        if (editingOrder.productionStatus === ProductionStatus.COMPLETED && !canEditCompletedQuantities && quantityChanged) {
+            toast.warning('الطلب مقفول', 'افتح القفل أولاً حتى تقدر تعدل الكمية.');
+            return;
+        }
+
+        if (JSON.stringify(editingOrderItems) === JSON.stringify(originalItems)
+            && discountValue === (editingOrder.discountValue || 0)
+            && discountType === (editingOrder.discountType || 'FIXED')) {
+            closeOrderEditor();
+            return;
+        }
+
+        orderSaveInProgress.current = true;
+        setIsOrderSaving(true);
+        try {
+            const items = editingOrderItems.map(item => ({
+                ...item,
+                qMeters: item.quantityMeters,
+                qCartons: item.quantityCartons
+            }));
+            await db.updateOrder(currentUser.id, editingOrder.id, items, 0, discountValue, discountType, { expectedOrder: editingOrder });
+            toast.success('تم حفظ التغييرات بنجاح');
+            closeOrderEditor();
+        } catch (error: any) {
+            toast.error(error.message || 'تعذر حفظ التغييرات');
+        } finally {
+            orderSaveInProgress.current = false;
+            setIsOrderSaving(false);
         }
     };
 
@@ -407,41 +419,100 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
         setManualSpecialItems([{ id: Math.random().toString(), note: '', qty: '0', price: '0' }]);
     };
 
-    const recalculateItemTotal = <T extends Pick<OrderItem, 'quantityCartons' | 'quantityMeters' | 'unitPriceCarton' | 'unitPriceMeter' | 'totalPrice'>>(item: T): T => ({
-        ...item,
-        totalPrice: (Number(item.quantityCartons) * Number(item.unitPriceCarton)) + (Number(item.quantityMeters) * Number(item.unitPriceMeter || 0))
-    });
-
-    const cleanPrice = (value: string | number) => Math.max(0, Number(value) || 0);
-    const roundPrice = (value: number) => Math.round(value * 100) / 100;
-
-    const updateItemPrice = <T extends PriceTrackedOrderItem>(items: T[], index: number, field: PriceField, value: string | number): T[] => {
-        return items.map((item, itemIndex) => {
-            if (itemIndex !== index) return item;
-            return recalculateItemTotal({
-                ...item,
-                [field]: cleanPrice(value),
-                priceAdjustmentNote: 'سعر يدوي'
-            });
-        });
+    const metersInCarton = (item: OrderItem) => {
+        const product = products.find((p: Product) => p.id == item.productId);
+        if (item.isSpecialRequest || isUnitPricedProduct(product, db.categories, item.productSaleMode)) return 0;
+        const meters = Number(item.productMetersPerCarton ?? product?.metersPerCarton ?? 0);
+        return Number.isFinite(meters) && meters > 0 ? meters : 0;
     };
 
-    const applyPricePercentage = <T extends PriceTrackedOrderItem>(items: T[], percentage: number): T[] => {
-        const multiplier = 1 + (percentage / 100);
+    const withItemPrices = (item: OrderItem, unitPriceCarton: number, unitPriceMeter: number, note?: string) => {
+        if (unitPriceCarton === item.unitPriceCarton && unitPriceMeter === item.unitPriceMeter) return item;
+        const totalPrice = calculateLineTotal(item.quantityCartons, unitPriceCarton, item.quantityMeters, unitPriceMeter);
+        if (![unitPriceCarton, unitPriceMeter, totalPrice].every(Number.isFinite)) return null;
+        return {
+            ...item,
+            unitPriceCarton,
+            unitPriceMeter,
+            totalPrice,
+            priceAdjustmentNote: note
+        };
+    };
+
+    const previewItem = (item: OrderItem, scope: PriceEditScope) => {
+        if (priceEditTarget?.scope !== scope || priceEditTarget.itemId !== item.id) return item;
+        const { value, field } = priceEditTarget;
+        const price = Number(value);
+        if (!value.trim() || !Number.isFinite(price) || price < 0) return null;
+        if (price === item[field]) return item;
+
+        const original = scope === 'edit' ? editingOrder?.items.find(line => line.id === item.id) : undefined;
+        const meters = field === 'unitPriceMeter' ? metersInCarton(item) : 0;
+        const carton = field === 'unitPriceCarton' ? price : item.unitPriceCarton;
+        const nextCarton = meters > 0
+            ? (original && price === original.unitPriceMeter ? original.unitPriceCarton : roundMoney(price * meters))
+            : carton;
+        const nextMeter = field === 'unitPriceMeter' ? price : item.unitPriceMeter;
+        const restoredOriginal = original && original.unitPriceCarton === nextCarton && original.unitPriceMeter === nextMeter;
+        return withItemPrices(item, nextCarton, nextMeter, restoredOriginal ? original.priceAdjustmentNote : 'سعر يدوي');
+    };
+
+    const displayPrice = (item: OrderItem, scope: PriceEditScope, field: PriceField, label: string, canEdit: boolean) => {
+        const isEditing = priceEditTarget?.scope === scope && priceEditTarget.itemId === item.id && priceEditTarget.field === field;
+        const preview = previewItem(item, scope);
+        const price = (preview ?? item)[field];
+        const amount = <span dir="ltr" aria-label={label} className="px-2 font-mono font-black text-lg">${price}</span>;
+
+        if (!canEdit) return amount;
+
+        const confirm = () => {
+            const setItems = scope === 'edit' ? setEditingOrderItems : setManualOrderItems;
+            setItems(previous => previous.map(line => line.id === item.id ? previewItem(line, scope) ?? line : line));
+            setPriceEditTarget(null);
+        };
+
+        if (isEditing) {
+            const value = priceEditTarget.value;
+            const valid = preview !== null;
+            return (
+                <div className="flex items-center gap-1">
+                    <input type="number" min="0" step="any" inputMode="decimal" autoFocus aria-label={label}
+                        className="w-24 p-2 bg-white border-2 border-blue-200 rounded-xl text-center font-black text-lg text-[#0e3c63]"
+                        value={value} onChange={event => setPriceEditTarget({ ...priceEditTarget, value: event.target.value })}
+                        onKeyDown={event => {
+                            if (event.key === 'Enter' || event.key === 'Escape') event.preventDefault();
+                            if (event.key === 'Enter' && valid) confirm();
+                            if (event.key === 'Escape') setPriceEditTarget(null);
+                        }}
+                    />
+                    <button type="button" disabled={!valid} onClick={confirm} className="min-h-11 px-2 font-bold text-emerald-700 disabled:opacity-40">اعتماد السعر</button>
+                    <button type="button" onClick={() => setPriceEditTarget(null)} className="min-h-11 px-2 font-bold text-slate-600">إلغاء السعر</button>
+                </div>
+            );
+        }
+
+        return <button type="button" disabled={Boolean(priceEditTarget)}
+            onClick={() => setPriceEditTarget({ scope, itemId: item.id, field, value: String(item[field] ?? 0) })}
+            title={`تعديل ${label}`} aria-label={`تعديل ${label}`}
+            className="min-h-11 min-w-24 rounded-xl hover:bg-blue-50 text-[#0e3c63] disabled:opacity-60">
+            <span className="inline-flex items-center">{amount}<Edit aria-hidden="true" size={14} className="me-2" /></span>
+        </button>;
+    };
+
+    const applyPricePercentage = (items: OrderItem[], percentage: number) => {
+        const multiplier = 1 + percentage / 100;
         return items.map(item => {
             if (item.isSpecialRequest) return item;
-            return recalculateItemTotal({
-                ...item,
-                unitPriceCarton: roundPrice(Number(item.unitPriceCarton || 0) * multiplier),
-                unitPriceMeter: item.unitPriceMeter > 0 ? roundPrice(Number(item.unitPriceMeter) * multiplier) : item.unitPriceMeter,
-                priceAdjustmentNote: `زيادة ${percentage}%`
-            });
+            const meterPrice = item.unitPriceMeter > 0 ? roundMoney(item.unitPriceMeter * multiplier) : item.unitPriceMeter;
+            const cartonPrice = roundMoney(item.unitPriceCarton * multiplier);
+            return withItemPrices(item, cartonPrice, meterPrice, `زيادة ${percentage}%`) ?? item;
         });
     };
 
-    const hasRegularItems = (items: PriceTrackedOrderItem[]) => items.some(item => !item.isSpecialRequest);
+    const hasRegularItems = (items: OrderItem[]) => items.some(item => !item.isSpecialRequest);
 
     const applyEditPricePercentage = (percentage: number) => {
+        if (priceEditTarget || isOrderSaving) return;
         if (!hasRegularItems(editingOrderItems)) {
             toast.info('لا توجد منتجات عادية لتغيير أسعارها');
             return;
@@ -453,7 +524,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
 
     const applyCustomEditPricePercentage = () => {
         const percentage = Number(editCustomPricePercentage);
-        if (Number.isNaN(percentage) || percentage <= 0) {
+        if (!Number.isFinite(percentage) || percentage <= 0) {
             toast.error('يرجى إدخال نسبة صحيحة');
             return;
         }
@@ -462,6 +533,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
     };
 
     const applyManualPricePercentage = (percentage: number) => {
+        if (priceEditTarget || isManualSaving) return;
         if (!hasRegularItems(manualOrderItems)) {
             toast.info('لا توجد منتجات عادية لتغيير أسعارها');
             return;
@@ -473,7 +545,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
 
     const applyCustomManualPricePercentage = () => {
         const percentage = Number(manualCustomPricePercentage);
-        if (Number.isNaN(percentage) || percentage <= 0) {
+        if (!Number.isFinite(percentage) || percentage <= 0) {
             toast.error('يرجى إدخال نسبة صحيحة');
             return;
         }
@@ -481,34 +553,11 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
         setManualCustomPricePercentage('');
     };
 
-    const handlePriceInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-        if (e.key === 'Enter' || e.key === 'Escape') {
-            e.currentTarget.blur();
-        }
-    };
-
     const getOrderPriceAdjustmentTooltip = (order: Order) => {
-        const notes = Array.from(new Set(
-            order.items
-                .map(item => {
-                    if (item.priceAdjustmentNote) return item.priceAdjustmentNote;
-                    if (item.isSpecialRequest) return '';
-
-                    const product = products.find((p: Product) => p.id == item.productId);
-                    const agent = agents.find((u: any) => u.id == order.agentId);
-                    const agentType = agent?.agentDetails?.type;
-                    const prices = product && agentType ? product.prices?.[agentType] : null;
-                    if (!prices) return '';
-
-                    const cartonChanged = Math.abs(Number(item.unitPriceCarton || 0) - Number(prices.pricePerCarton || 0)) > 0.01;
-                    const meterChanged = Number(item.unitPriceMeter || 0) > 0 && Math.abs(Number(item.unitPriceMeter || 0) - Number(prices.pricePerMeter || 0)) > 0.01;
-                    return cartonChanged || meterChanged ? 'سعر يدوي' : '';
-                })
-                .filter((note): note is string => Boolean(note))
-        ));
+        const notes = [...new Set(order.items.map(item => item.priceAdjustmentNote).filter(Boolean))];
 
         if (notes.length === 0) return '';
-        if (notes.length === 1) return notes[0];
+        if (notes.length === 1) return notes[0] ?? '';
         return `تحتوي القائمة على أسعار معدلة: ${notes.join('، ')}`;
     };
 
@@ -524,9 +573,10 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
         });
     }, [products, editSearch, editSearchType]);
 
-    const currentSubtotal = useMemo(() => editingOrderItems.reduce((s, i) => s + (i.totalPrice || 0), 0), [editingOrderItems]);
-    const currentActualDiscount = useMemo(() => discountType === 'PERCENT' ? (currentSubtotal * discountValue / 100) : discountValue, [currentSubtotal, discountValue, discountType]);
-    const currentFinalTotal = currentSubtotal - currentActualDiscount;
+    const { subTotal: currentSubtotal, total: currentFinalTotal } = useMemo(
+        () => calculateOrderTotals(editingOrderItems, discountValue, discountType),
+        [editingOrderItems, discountValue, discountType]
+    );
     const paymentOrder = paymentModal.order;
     const paymentRemainingAmount = paymentOrder ? Math.max((paymentOrder.totalAmount || 0) - (paymentOrder.paidAmount || 0), 0) : 0;
     const paymentRemainingAfterAddition = paymentOrder ? Math.max((paymentOrder.totalAmount || 0) - ((paymentOrder.paidAmount || 0) + Number(paymentModal.amount || 0)), 0) : 0;
@@ -569,12 +619,13 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
         setManualOrderSearch('');
     };
 
-    const manualSubtotal = useMemo(() => manualOrderItems.reduce((s, i) => s + (i.totalPrice || 0), 0), [manualOrderItems]);
-    const manualActualDiscount = useMemo(() => manualDiscountType === 'PERCENT' ? (manualSubtotal * manualDiscount / 100) : manualDiscount, [manualSubtotal, manualDiscount, manualDiscountType]);
-    const manualFinalTotal = manualSubtotal - manualActualDiscount;
+    const { subTotal: manualSubtotal, total: manualFinalTotal } = useMemo(
+        () => calculateOrderTotals(manualOrderItems, manualDiscount, manualDiscountType),
+        [manualOrderItems, manualDiscount, manualDiscountType]
+    );
 
     const handleCreateManualOrder = async () => {
-        if (manualBusy.current) return;
+        if (manualBusy.current || priceEditTarget) return;
         if (manualOrderAgentId === 'ALL') { toast.error('يرجى تحديد الوكيل'); return; }
         if (manualOrderItems.length === 0) { toast.error('السلة فارغة'); return; }
         manualBusy.current = true; setIsManualSaving(true);
@@ -833,16 +884,16 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
             {/* --- EDIT ORDER MODAL --- */}
             {editingOrder && (
                 <div className="fixed inset-0 bg-[#0e3c63]/40 backdrop-blur-md z-[300] flex items-center justify-center p-4 !mt-0">
-                    <div className="bg-white rounded-[2.5rem] w-full max-w-6xl shadow-2xl overflow-hidden flex flex-col h-[90vh] border border-white/20">
+                    <div role="dialog" aria-modal="true" aria-labelledby="order-edit-heading" className="bg-white rounded-[2.5rem] w-full max-w-6xl shadow-2xl overflow-hidden flex flex-col h-[90dvh] border border-white/20">
                         <div className="p-6 bg-gradient-to-br from-[#0e3c63] to-[#1a4d7a] text-white flex justify-between items-center shrink-0">
                             <div className="flex items-center gap-4">
                                 <div className="p-3 bg-white/10 rounded-2xl shadow-inner">{editingOrder.productionStatus === ProductionStatus.COMPLETED ? <LockKeyhole size={24} /> : <Edit size={24} />}</div>
                                 <div>
-                                    <h3 className="font-black text-xl flex items-center gap-2">{editingOrder.productionStatus === ProductionStatus.COMPLETED ? 'تسوية مالية لطلب جاهز' : 'تعديل ومراجعة الطلب المالي'} <span className="font-mono text-blue-200">#{editingOrder.id}</span></h3>
+                                    <h3 id="order-edit-heading" className="font-black text-xl flex items-center gap-2">{editingOrder.productionStatus === ProductionStatus.COMPLETED ? 'تسوية مالية لطلب جاهز' : 'تعديل ومراجعة الطلب المالي'} <span className="font-mono text-blue-200">#{editingOrder.id}</span></h3>
                                     <p className="text-[10px] font-bold text-blue-300 opacity-80 uppercase tracking-widest">وكيل: {editingOrder.agentName}</p>
                                 </div>
                             </div>
-                            <button onClick={() => setEditingOrder(null)} className="bg-white/10 hover:bg-red-500 p-3 rounded-2xl transition-all shadow-inner"><X size={20} /></button>
+                            <button type="button" disabled={isOrderSaving} aria-label="إغلاق تعديل الطلب" onClick={closeOrderEditor} className="bg-white/10 hover:bg-red-500 p-3 rounded-2xl transition-all shadow-inner"><X size={20} /></button>
                         </div>
 
                         <div className="flex-1 overflow-y-auto custom-scrollbar p-6 bg-gray-50/30">
@@ -896,8 +947,9 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                             const isDataLocked = isCompletedOrder;
                                             const canEditQuantities = !isCompletedOrder || canEditCompletedQuantities;
                                             const canEditPrices = !isCompletedOrder || canEditCompletedQuantities || editingOrder.paymentStatus !== PaymentStatus.PAID;
-                                            const isCartonPriceEditing = priceEditTarget?.scope === 'edit' && priceEditTarget.index === idx && priceEditTarget.field === 'unitPriceCarton';
-                                            const isMeterPriceEditing = priceEditTarget?.scope === 'edit' && priceEditTarget.index === idx && priceEditTarget.field === 'unitPriceMeter';
+                                            const derivedCarton = metersInCarton(item) > 0;
+                                            const preview = previewItem(item, 'edit') ?? item;
+                                            const savedPriceNote = editingOrder.items.find(line => line.id === item.id)?.priceAdjustmentNote;
                                             const itemProduct = products.find((p: any) => String(p.id) === String(item.productId));
                                             const isAdhesiveItem = isUnitPricedProduct(itemProduct, db.categories, item.productSaleMode);
                                             const itemFamily = getProductFamily(itemProduct, db.categories);
@@ -910,8 +962,8 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                                 {idx + 1}
                                                             </div>
                                                             <div className="flex flex-wrap items-center gap-2 min-w-0 pt-1.5">
-                                                                {item.priceAdjustmentNote && (
-                                                                    <Tooltip content={item.priceAdjustmentNote}>
+                                                                {savedPriceNote && (
+                                                                    <Tooltip content={savedPriceNote}>
                                                                         <span className="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-100 flex items-center justify-center shrink-0 shadow-sm">
                                                                             <DollarSign size={14} />
                                                                         </span>
@@ -932,89 +984,43 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                     </div>
 
                                                     <div className={`w-full overflow-x-auto custom-scrollbar p-2 rounded-2xl border ${item.isSpecialRequest ? 'bg-white border-amber-100 shadow-sm' : 'bg-slate-50 border-slate-200'}`}>
-                                                        <div className="flex min-w-max items-end gap-2">
+                                                        <div className="flex flex-wrap items-end gap-2">
 
                                                             {/* Cartons Qty */}
                                                             <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
                                                                 <label className="text-[8px] font-black text-gray-400 block mb-1 uppercase">
                                                                     {item.isSpecialRequest ? 'الكمية' : itemUnit}
                                                                 </label>
-                                                                {!canEditQuantities ? <div className="w-14 p-2 bg-white border border-gray-100 rounded-xl text-center font-black text-lg text-gray-400 shadow-inner">{item.quantityCartons}</div> : <input type="number" min="0" className="w-20 p-2 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus:border-[#0e3c63] outline-none" value={item.quantityCartons} onChange={(e) => { const n = [...editingOrderItems]; n[idx].quantityCartons = Math.max(0, Number(e.target.value)); n[idx].totalPrice = (n[idx].quantityCartons * n[idx].unitPriceCarton) + (n[idx].quantityMeters * (n[idx].unitPriceMeter || 0)); setEditingOrderItems(n); }} />}
+                                                                {!canEditQuantities ? <div className="w-14 p-2 bg-white border border-gray-100 rounded-xl text-center font-black text-lg text-gray-400 shadow-inner">{item.quantityCartons}</div> : <input type="number" min="0" className="w-20 p-2 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus:border-[#0e3c63] outline-none" value={item.quantityCartons} onChange={(e) => { const n = [...editingOrderItems]; n[idx].quantityCartons = Math.max(0, Number(e.target.value)); n[idx].totalPrice = calculateLineTotal(n[idx].quantityCartons, n[idx].unitPriceCarton, n[idx].quantityMeters, n[idx].unitPriceMeter || 0); setEditingOrderItems(n); }} />}
                                                             </div>
 
-                                                            {/* Price - Unit/Carton */}
-                                                            <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-                                                                <label className="text-[8px] font-black text-gray-400 block mb-1 uppercase">السعر</label>
-                                                                {canEditPrices && (item.isSpecialRequest || isCartonPriceEditing) ? (
-                                                                    <div className="relative">
-                                                                        <input
-                                                                            type="number"
-                                                                            min="0"
-                                                                            autoFocus={isCartonPriceEditing}
-                                                                            className={`w-24 p-2 bg-white border-2 rounded-xl text-center font-black text-lg outline-none shadow-sm ${item.isSpecialRequest ? 'border-amber-200 text-amber-700 focus:border-amber-500' : 'border-blue-200 text-[#0e3c63] focus:border-[#0e3c63]'}`}
-                                                                            value={item.unitPriceCarton}
-                                                                            onBlur={() => setPriceEditTarget(null)}
-                                                                            onKeyDown={handlePriceInputKeyDown}
-                                                                            onChange={(e) => {
-                                                                                setEditingOrderItems(prev => updateItemPrice(prev, idx, 'unitPriceCarton', e.target.value));
-                                                                            }}
-                                                                        />
-                                                                    </div>
-                                                                ) : (
-                                                                    <button
-                                                                        type="button"
-                                                                        disabled={!canEditPrices}
-                                                                        onDoubleClick={() => canEditPrices && setPriceEditTarget({ scope: 'edit', index: idx, field: 'unitPriceCarton' })}
-                                                                        className={`h-10 min-w-24 px-2 flex items-center justify-center font-mono font-black text-lg rounded-xl transition-all ${canEditPrices ? 'text-gray-600 hover:bg-blue-50 hover:text-[#0e3c63] cursor-pointer' : 'text-gray-400 cursor-not-allowed'}`}
-                                                                        title="دبل كلك لتعديل السعر"
-                                                                    >
-                                                                        ${item.unitPriceCarton}
-                                                                    </button>
-                                                                )}
+                                                            <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-sm">
+                                                                <span className="text-[9px] font-black text-gray-500 block mb-1">{item.isSpecialRequest ? 'السعر' : `سعر ال${itemUnit}`}</span>
+                                                                {displayPrice(item, 'edit', 'unitPriceCarton', item.isSpecialRequest ? 'السعر' : `سعر ال${itemUnit}`, canEditPrices && !isOrderSaving && !derivedCarton)}
                                                             </div>
 
                                                             {/* Meters Logic - Only for Normal Items */}
-                                                            {!item.isSpecialRequest && item.unitPriceMeter > 0 && (
+                                                            {!item.isSpecialRequest && !isAdhesiveItem && (
                                                                 <>
                                                                     <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
                                                                         <label className="text-[8px] font-black text-gray-400 block mb-1 uppercase">أمتار</label>
-                                                                        {!canEditQuantities ? <div className="w-14 p-2 bg-white border border-gray-100 rounded-xl text-center font-black text-lg text-gray-400 shadow-inner">{item.quantityMeters}</div> : <input type="number" min="0" className="w-20 p-2 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus:border-[#0e3c63] outline-none" value={item.quantityMeters} onChange={(e) => { const n = [...editingOrderItems]; n[idx].quantityMeters = Math.max(0, Number(e.target.value)); n[idx].totalPrice = (n[idx].quantityCartons * n[idx].unitPriceCarton) + (n[idx].quantityMeters * n[idx].unitPriceMeter); setEditingOrderItems(n); }} />}
+                                                                        {!canEditQuantities ? <div className="w-14 p-2 bg-white border border-gray-100 rounded-xl text-center font-black text-lg text-gray-400 shadow-inner">{item.quantityMeters}</div> : <input type="number" min="0" className="w-20 p-2 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus:border-[#0e3c63] outline-none" value={item.quantityMeters} onChange={(e) => { const n = [...editingOrderItems]; n[idx].quantityMeters = Math.max(0, Number(e.target.value)); n[idx].totalPrice = calculateLineTotal(n[idx].quantityCartons, n[idx].unitPriceCarton, n[idx].quantityMeters, n[idx].unitPriceMeter); setEditingOrderItems(n); }} />}
                                                                     </div>
 
                                                                     <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
                                                                         <label className="text-[8px] font-black text-gray-400 block mb-1 uppercase">سعر المتر</label>
-                                                                        {canEditPrices && isMeterPriceEditing ? (
-                                                                            <input
-                                                                                type="number"
-                                                                                min="0"
-                                                                                autoFocus
-                                                                                className="w-24 p-2 bg-white border-2 border-blue-200 rounded-xl text-center font-black text-lg text-[#0e3c63] focus:border-[#0e3c63] outline-none shadow-sm"
-                                                                                value={item.unitPriceMeter}
-                                                                                onBlur={() => setPriceEditTarget(null)}
-                                                                                onKeyDown={handlePriceInputKeyDown}
-                                                                                onChange={(e) => {
-                                                                                    setEditingOrderItems(prev => updateItemPrice(prev, idx, 'unitPriceMeter', e.target.value));
-                                                                                }}
-                                                                            />
-                                                                        ) : (
-                                                                            <button
-                                                                                type="button"
-                                                                                disabled={!canEditPrices}
-                                                                                onDoubleClick={() => canEditPrices && setPriceEditTarget({ scope: 'edit', index: idx, field: 'unitPriceMeter' })}
-                                                                                className={`h-10 min-w-24 px-2 flex items-center justify-center font-mono font-black text-lg rounded-xl transition-all ${canEditPrices ? 'text-gray-600 hover:bg-blue-50 hover:text-[#0e3c63] cursor-pointer' : 'text-gray-400 cursor-not-allowed'}`}
-                                                                                title="دبل كلك لتعديل سعر المتر"
-                                                                            >
-                                                                                ${item.unitPriceMeter}
-                                                                            </button>
-                                                                        )}
+                                                                        {displayPrice(item, 'edit', 'unitPriceMeter', 'سعر المتر', canEditPrices && !isOrderSaving)}
                                                                     </div>
                                                                 </>
                                                             )}
                                                             <div className="text-center min-w-[112px] px-2 py-1 rounded-xl bg-emerald-50 border border-emerald-100 shadow-[0_1px_2px_rgba(16,185,129,0.08)]">
                                                                 <span className="text-[8px] text-gray-400 block font-black uppercase mb-1">الإجمالي</span>
-                                                                <span className="h-10 px-2 font-mono font-black text-xl text-emerald-600 flex items-center justify-center">${(item.totalPrice || 0).toLocaleString()}</span>
+                                                                <span className="h-10 px-2 font-mono font-black text-xl text-emerald-600 flex items-center justify-center">${(preview.totalPrice || 0).toLocaleString()}</span>
                                                             </div>
-                                                            {!isDataLocked && <button onClick={() => setEditingOrderItems(prev => prev.filter((_, i) => i !== idx))} className="p-2.5 h-12 w-12 flex items-center justify-center text-gray-300 hover:text-red-500 hover:bg-red-50 border border-transparent hover:border-red-100 rounded-xl transition-all"><Trash2 size={20} /></button>}
+                                                            {!isDataLocked && <button onClick={() => {
+                                                                if (priceEditTarget?.itemId === item.id) setPriceEditTarget(null);
+                                                                setEditingOrderItems(prev => prev.filter(line => line.id !== item.id));
+                                                            }} className="p-2.5 h-12 w-12 flex items-center justify-center text-gray-300 hover:text-red-500 hover:bg-red-50 border border-transparent hover:border-red-100 rounded-xl transition-all"><Trash2 size={20} /></button>}
                                                         </div>
                                                     </div>
                                                 </div>
@@ -1041,7 +1047,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                         <button
                                                             key={percent}
                                                             type="button"
-                                                            disabled={!hasRegularItems(editingOrderItems)}
+                                                            disabled={Boolean(priceEditTarget) || isOrderSaving || !hasRegularItems(editingOrderItems)}
                                                             onClick={() => applyEditPricePercentage(percent)}
                                                             className="h-11 rounded-xl bg-white/10 border border-white/10 text-white font-black font-mono text-sm hover:bg-white hover:text-[#0e3c63] disabled:opacity-40 disabled:cursor-not-allowed transition-all"
                                                         >
@@ -1069,7 +1075,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                     </div>
                                                     <button
                                                         type="button"
-                                                        disabled={!hasRegularItems(editingOrderItems)}
+                                                        disabled={Boolean(priceEditTarget) || isOrderSaving || !hasRegularItems(editingOrderItems)}
                                                         onClick={applyCustomEditPricePercentage}
                                                         className="h-11 px-4 rounded-xl bg-blue-400 text-[#0e3c63] font-black text-xs hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-all"
                                                     >
@@ -1095,7 +1101,8 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                 <p className="text-emerald-400 text-[10px] font-black uppercase tracking-widest mb-1">الصافي النهائي للمطالبة</p>
                                                 <h2 className="text-4xl font-black font-mono text-emerald-400 tracking-tighter">${currentFinalTotal.toLocaleString()}</h2>
                                             </div>
-                                            <Button onClick={handleSaveOrderChanges} className="w-full h-16 bg-emerald-500 hover:bg-emerald-600 text-white text-lg font-black rounded-2xl shadow-xl transition-all group flex items-center justify-center gap-3"><Save size={22} /> حفظ وإرسال التحديث</Button>
+                                            <Button disabled={isOrderSaving || Boolean(priceEditTarget)} onClick={handleSaveOrderChanges} className="w-full h-16 bg-emerald-500 hover:bg-emerald-600 text-white text-lg font-black rounded-2xl shadow-xl transition-all group flex items-center justify-center gap-3"><Save size={22} /> {isOrderSaving ? 'جارٍ حفظ الطلب…' : 'حفظ وإرسال التحديث'}</Button>
+                                            <button type="button" disabled={isOrderSaving} onClick={closeOrderEditor} className="w-full min-h-11 font-black text-white hover:underline">إلغاء تعديل الطلب</button>
                                         </div>
                                     </div>
                                 </div>
@@ -1225,7 +1232,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                     <p className="text-blue-200 text-[10px] font-bold opacity-70 uppercase tracking-widest">Manual Order Entry</p>
                                 </div>
                             </div>
-                            <button onClick={() => { setManualOrderModal(false); setManualOrderItems([]); setManualOrderAgentId('ALL'); }} className="bg-white/10 hover:bg-red-500 p-3 rounded-2xl transition-all shadow-inner"><X size={20} /></button>
+                            <button onClick={() => { setPriceEditTarget(null); setManualOrderModal(false); setManualOrderItems([]); setManualOrderAgentId('ALL'); }} className="bg-white/10 hover:bg-red-500 p-3 rounded-2xl transition-all shadow-inner"><X size={20} /></button>
                         </div>
 
                         <div className="flex-1 overflow-y-auto custom-scrollbar p-6 bg-gray-50/30">
@@ -1234,7 +1241,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                     {/* Agent Selection */}
                                     <div className="bg-white p-6 rounded-[2rem] border border-gray-100 shadow-sm">
                                         <h4 className="text-xs font-black text-gray-400 uppercase tracking-widest mb-3 px-1">تحديد الوكيل (العميل)</h4>
-                                        <UserSelector users={agents} selectedUserId={manualOrderAgentId} onChange={(id) => { setManualOrderAgentId(id); setManualOrderItems([]); }} placeholder="ابحث واختر الوكيل..." />
+                                        <UserSelector users={agents} selectedUserId={manualOrderAgentId} onChange={(id) => { setPriceEditTarget(null); setManualOrderAgentId(id); setManualOrderItems([]); }} placeholder="ابحث واختر الوكيل..." />
                                     </div>
 
                                     {/* Product Adder */}
@@ -1278,8 +1285,8 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                 const isAdhesive = isUnitPricedProduct(product, db.categories, item.productSaleMode);
                                                 const itemFamily = getProductFamily(product, db.categories);
                                                 const itemUnit = getProductUnit(product, db.categories, item.productSaleMode);
-                                                const isCartonPriceEditing = priceEditTarget?.scope === 'manual' && priceEditTarget.index === idx && priceEditTarget.field === 'unitPriceCarton';
-                                                const isMeterPriceEditing = priceEditTarget?.scope === 'manual' && priceEditTarget.index === idx && priceEditTarget.field === 'unitPriceMeter';
+                                                const derivedCarton = metersInCarton(item) > 0;
+                                                const preview = previewItem(item, 'manual') ?? item;
                                                 return (
                                                     <div key={idx} className={`bg-white p-4 rounded-[1.5rem] border flex flex-col items-stretch shadow-sm gap-3 transition-all ${item.isSpecialRequest ? 'border-amber-200 bg-amber-50/70' : 'border-gray-200 hover:border-[#0e3c63]/30 hover:shadow-md'}`}>
                                                         <div className="text-right flex flex-wrap items-start justify-between gap-3 min-w-0 w-full">
@@ -1349,65 +1356,24 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
 
                                                             <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
                                                                 <label className="text-[9px] font-black text-gray-400 block mb-1 uppercase">{!isAdhesive && !item.isSpecialRequest ? 'سعر الكارتون' : 'السعر'}</label>
-                                                                {item.isSpecialRequest || isCartonPriceEditing ? (
-                                                                    <input
-                                                                        type="number"
-                                                                        min="0"
-                                                                        autoFocus={isCartonPriceEditing}
-                                                                        className={`w-28 h-10 bg-white border-2 rounded-xl text-center font-black text-lg outline-none shadow-sm ${item.isSpecialRequest ? 'border-amber-200 text-amber-700 focus:border-amber-500' : 'border-blue-200 text-[#0e3c63] focus:border-[#0e3c63]'}`}
-                                                                        value={item.unitPriceCarton}
-                                                                        onBlur={() => setPriceEditTarget(null)}
-                                                                        onKeyDown={handlePriceInputKeyDown}
-                                                                        onChange={(e) => {
-                                                                            setManualOrderItems(prev => updateItemPrice(prev, idx, 'unitPriceCarton', e.target.value));
-                                                                        }}
-                                                                    />
-                                                                ) : (
-                                                                    <button
-                                                                        type="button"
-                                                                        onDoubleClick={() => setPriceEditTarget({ scope: 'manual', index: idx, field: 'unitPriceCarton' })}
-                                                                        className="h-10 min-w-28 px-2 flex items-center justify-center font-mono font-black text-lg text-gray-600 rounded-xl hover:bg-blue-50 hover:text-[#0e3c63] transition-all cursor-pointer"
-                                                                        title="دبل كلك لتعديل السعر"
-                                                                    >
-                                                                        ${item.unitPriceCarton}
-                                                                    </button>
-                                                                )}
+                                                                {displayPrice(item, 'manual', 'unitPriceCarton', !isAdhesive && !item.isSpecialRequest ? 'سعر الكارتون' : 'السعر', !isManualSaving && !derivedCarton)}
                                                             </div>
 
                                                             {!isAdhesive && !item.isSpecialRequest && (
-                                                                <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hidden sm:block">
-                                                                    <label className="text-[9px] font-black text-gray-400 block mb-1 uppercase">سعر المتر</label>
-                                                                    {isMeterPriceEditing ? (
-                                                                        <input
-                                                                            type="number"
-                                                                            min="0"
-                                                                            autoFocus
-                                                                            className="w-28 h-10 bg-white border-2 border-blue-200 rounded-xl text-center font-black text-lg text-[#0e3c63] focus:border-[#0e3c63] outline-none shadow-sm"
-                                                                            value={item.unitPriceMeter}
-                                                                            onBlur={() => setPriceEditTarget(null)}
-                                                                            onKeyDown={handlePriceInputKeyDown}
-                                                                            onChange={(e) => {
-                                                                                setManualOrderItems(prev => updateItemPrice(prev, idx, 'unitPriceMeter', e.target.value));
-                                                                            }}
-                                                                        />
-                                                                    ) : (
-                                                                        <button
-                                                                            type="button"
-                                                                            onDoubleClick={() => setPriceEditTarget({ scope: 'manual', index: idx, field: 'unitPriceMeter' })}
-                                                                            className="h-10 min-w-28 px-2 flex items-center justify-center font-mono font-black text-lg text-gray-600 rounded-xl hover:bg-blue-50 hover:text-[#0e3c63] transition-all cursor-pointer"
-                                                                            title="دبل كلك لتعديل سعر المتر"
-                                                                        >
-                                                                            ${item.unitPriceMeter}
-                                                                        </button>
-                                                                    )}
+                                                                <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-sm">
+                                                                    <span className="text-[9px] font-black text-gray-500 block mb-1">سعر المتر</span>
+                                                                    {displayPrice(item, 'manual', 'unitPriceMeter', 'سعر المتر', !isManualSaving)}
                                                                 </div>
                                                             )}
 
                                                             <div className="text-center min-w-[112px] px-2 py-1 rounded-xl bg-emerald-50 border border-emerald-100 shadow-[0_1px_2px_rgba(16,185,129,0.08)]">
                                                                 <span className="text-[9px] text-gray-400 block font-black uppercase mb-1">الإجمالي</span>
-                                                                <span className="h-10 px-2 font-mono font-black text-xl text-emerald-600 flex items-center justify-center">${item.totalPrice.toLocaleString()}</span>
+                                                                <span className="h-10 px-2 font-mono font-black text-xl text-emerald-600 flex items-center justify-center">${preview.totalPrice.toLocaleString()}</span>
                                                             </div>
-                                                            <button onClick={() => setManualOrderItems(prev => prev.filter((_, i) => i !== idx))} className="p-2.5 h-12 w-12 flex items-center justify-center text-gray-400 hover:text-red-500 hover:bg-red-50 border border-transparent hover:border-red-100 rounded-xl transition-all"><Trash2 size={20} /></button>
+                                                            <button onClick={() => {
+                                                                if (priceEditTarget?.itemId === item.id) setPriceEditTarget(null);
+                                                                setManualOrderItems(prev => prev.filter(line => line.id !== item.id));
+                                                            }} className="p-2.5 h-12 w-12 flex items-center justify-center text-gray-400 hover:text-red-500 hover:bg-red-50 border border-transparent hover:border-red-100 rounded-xl transition-all"><Trash2 size={20} /></button>
                                                             </div>
                                                         </div>
                                                     </div>
@@ -1430,7 +1396,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                         <button
                                                             key={percent}
                                                             type="button"
-                                                            disabled={!hasRegularItems(manualOrderItems)}
+                                                            disabled={Boolean(priceEditTarget) || isManualSaving || !hasRegularItems(manualOrderItems)}
                                                             onClick={() => applyManualPricePercentage(percent)}
                                                             className="h-11 rounded-xl bg-white/10 border border-white/10 text-white font-black font-mono text-sm hover:bg-white hover:text-[#0e3c63] disabled:opacity-40 disabled:cursor-not-allowed transition-all"
                                                         >
@@ -1458,7 +1424,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                     </div>
                                                     <button
                                                         type="button"
-                                                        disabled={!hasRegularItems(manualOrderItems)}
+                                                        disabled={Boolean(priceEditTarget) || isManualSaving || !hasRegularItems(manualOrderItems)}
                                                         onClick={applyCustomManualPricePercentage}
                                                         className="h-11 px-4 rounded-xl bg-blue-400 text-[#0e3c63] font-black text-xs hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-all"
                                                     >
@@ -1468,7 +1434,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                             </div>
                                             <div className="space-y-4 p-5 rounded-3xl bg-white/5 border border-white/10 relative overflow-hidden"><div className="absolute top-0 right-0 p-2 opacity-10"><Tag size={40} /></div><label className="block text-[10px] font-black text-amber-300 uppercase tracking-widest flex items-center gap-2"><Percent size={14} /> خصم إضافي</label><div className="flex gap-2"><div className="flex-1 relative"><input type="number" value={manualDiscount} onChange={e => setManualDiscount(Math.max(0, Number(e.target.value)))} className="w-full h-12 bg-white/10 border border-white/10 rounded-xl px-4 font-black font-mono text-white outline-none focus:bg-white/20" placeholder="0" /><span className="absolute left-3 top-1/2 -translate-y-1/2 text-white/30 text-xs font-black">{manualDiscountType === 'PERCENT' ? '%' : '$'}</span></div><div className="flex bg-white/5 rounded-xl p-1 border border-white/10"><button type="button" onClick={() => setManualDiscountType('FIXED')} className={`px-3 rounded-lg text-[10px] font-black transition-all ${manualDiscountType === 'FIXED' ? 'bg-white text-[#0e3c63]' : 'text-blue-200'}`}>مبلغ</button><button type="button" onClick={() => setManualDiscountType('PERCENT')} className={`px-3 rounded-lg text-[10px] font-black transition-all ${manualDiscountType === 'PERCENT' ? 'bg-white text-[#0e3c63]' : 'text-blue-200'}`}>%</button></div></div></div>
                                             <div className="bg-emerald-400/10 p-5 rounded-2xl border border-emerald-400/20 text-center"><p className="text-emerald-400 text-[10px] font-black uppercase tracking-widest mb-1">الصافي النهائي</p><h2 className="text-4xl font-black font-mono text-emerald-400 tracking-tighter">${manualFinalTotal.toLocaleString()}</h2></div>
-                                            <Button disabled={isManualSaving} onClick={handleCreateManualOrder} className="w-full h-16 bg-emerald-500 hover:bg-emerald-600 text-white text-lg font-black rounded-2xl shadow-xl transition-all group flex items-center justify-center gap-3"><Save size={22} /> إنشاء الطلب</Button>
+                                            <Button disabled={isManualSaving || Boolean(priceEditTarget)} onClick={handleCreateManualOrder} className="w-full h-16 bg-emerald-500 hover:bg-emerald-600 text-white text-lg font-black rounded-2xl shadow-xl transition-all group flex items-center justify-center gap-3"><Save size={22} /> إنشاء الطلب</Button>
                                         </div>
                                     </div>
                                 </div>

@@ -5,6 +5,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User } from '../types';
 import { db } from '../lib/db';
 import { supabase } from '../lib/supabase';
+import { disablePushNotifications } from '../lib/pushNotifications';
 import { SessionConflictOverlay } from '../components/shared/SessionConflictOverlay';
 import {
   clearSecureSession,
@@ -139,6 +140,7 @@ export const AuthProvider = ({ children }: { children?: React.ReactNode }) => {
 
   const logout = async () => {
     if (user?.id) {
+      await disablePushNotifications().catch(error => console.warn('Could not disable push on sign-out', error));
       try {
         // Log Logout Event
         db.logActivity(user.id, t('batch4.txt_gq12fh_6964'), 'AUTH', t('batch4.txt_0zflf9_6964')).catch(console.error);

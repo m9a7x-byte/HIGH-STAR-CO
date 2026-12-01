@@ -1,0 +1,27 @@
+{
+  "id": "/",
+  "name": "VOGA",
+  "short_name": "VOGA",
+  "description": "نظام معمل فوكا",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#e65100",
+  "lang": "ar",
+  "dir": "rtl",
+  "icons": [
+    {
+      "src": "/push-icon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/app-icon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

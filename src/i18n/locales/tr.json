@@ -4436,5 +4436,11 @@
                   "desc_pay_balance":  "Manuel Bakiye Ödemesi",
                   "desc_deduct":  "Kesinti",
                   "desc_payment":  "Ödeme"
-              }
+              },
+  "web_app": {
+    "install": "Uygulamayı yükle",
+    "install_ios": "iPhone veya iPad’de sayfayı Safari’de açın, Paylaş’a ve ardından Ana Ekrana Ekle’ye dokunun.",
+    "install_browser": "Chrome veya Edge menüsünden Uygulamayı yükle’yi seçin. Mac’te Safari’den Dock’a Ekle’yi seçin.",
+    "push_ios": "iOS 16.4 veya üzeri sürümlerde uygulamayı ana ekrandan açın ve profilinizden arka plan bildirimlerini etkinleştirin."
+  }
 }

@@ -955,10 +955,10 @@ class SupabaseService {
   }
 
   // --- Placeholders/Todo ---
-  async updateOrder(userId: any, orderId: any, items: any[], paymentAddition: number, discountValue: number, discountType: 'FIXED' | 'PERCENT', options: { recordPaymentTransaction?: boolean; agentEditUnlocked?: boolean } = {}) {
+  async updateOrder(userId: any, orderId: any, items: any[], paymentAddition: number, discountValue: number, discountType: 'FIXED' | 'PERCENT', options: { recordPaymentTransaction?: boolean; agentEditUnlocked?: boolean; expectedOrder?: Order } = {}) {
     // 1. Get Existing Order
-    const existingOrder = this.orders.find(o => o.id == orderId);
-    if (!existingOrder) throw new Error('الطلب غير موجود');
+    const existingOrder = options.expectedOrder ?? this.orders.find(o => o.id == orderId);
+    if (!existingOrder || String(existingOrder.id) !== String(orderId)) throw new Error('الطلب غير موجود');
 
     const agent = this.users.find(u => u.id == existingOrder.agentId);
     if (!agent || !agent.agentDetails) throw new Error('بيانات الوكيل غير موجودة');
@@ -977,7 +977,7 @@ class SupabaseService {
       }
 
       return {
-        id: Math.random() + idx, // Regenerate IDs to avoid conflicts
+        id: options.expectedOrder && item.id != null ? item.id : Math.random() + idx,
         productId: item.productId,
         productCode: item.productCode || (item.isSpecialRequest ? 'طلب خاص' : product?.code || '?'),
         productName: item.productName || product?.name,

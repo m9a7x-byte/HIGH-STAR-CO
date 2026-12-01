@@ -4,7 +4,7 @@ import { Bell, Check, X, Clock, Info, CheckCircle2, AlertCircle, AlertTriangle, 
 import { db } from '../../lib/db';
 import { useAuth } from '../../context/AuthContext';
 import { AppNotification } from '../../types';
-import { enablePushNotifications, getPushPermission, isPushNotificationSupported } from '../../lib/pushNotifications';
+import { enablePushNotifications, getPushSubscriptionStatus, isPushNotificationSupported } from '../../lib/pushNotifications';
 import { useToast } from '../../context/ToastContext';
 import { formatDate, formatTime } from '../../lib/dateUtils';
 import { notificationActionUrl } from '../../lib/notificationLinks';
@@ -15,7 +15,7 @@ export const NotificationBell = () => {
     const toast = useToast();
     const [notifications, setNotifications] = useState<AppNotification[]>([]);
     const [isOpen, setIsOpen] = useState(false);
-    const [pushPermission, setPushPermission] = useState(getPushPermission());
+    const [pushStatus, setPushStatus] = useState<Awaited<ReturnType<typeof getPushSubscriptionStatus>>>();
     const [isEnablingPush, setIsEnablingPush] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
     const triggerRef = useRef<HTMLButtonElement>(null);
@@ -52,6 +52,16 @@ export const NotificationBell = () => {
         if (isOpen && closeRef.current?.getClientRects().length) closeRef.current.focus();
     }, [isOpen]);
 
+    useEffect(() => {
+        if (!isOpen || !user) return;
+        let cancelled = false;
+        setPushStatus(undefined);
+        getPushSubscriptionStatus(user.id).then(status => {
+            if (!cancelled) setPushStatus(status);
+        }).catch(error => console.warn('Could not check this device’s notification subscription', error));
+        return () => { cancelled = true; };
+    }, [isOpen, user?.id]);
+
     const unreadCount = notifications.filter(n => !n.isRead).length;
 
     const handleMarkAsRead = async (id: string) => {
@@ -75,10 +85,10 @@ export const NotificationBell = () => {
         try {
             setIsEnablingPush(true);
             await enablePushNotifications(user);
-            setPushPermission(getPushPermission());
+            setPushStatus({ supported: true, permission: 'granted', subscribed: true });
             toast.success('تم تفعيل إشعارات الموبايل', 'راح توصلك الإشعارات حتى إذا التطبيق بالخلفية.');
         } catch (err: any) {
-            setPushPermission(getPushPermission());
+            getPushSubscriptionStatus(user.id).then(setPushStatus).catch(console.warn);
             toast.error('تعذر تفعيل إشعارات الموبايل', err.message || 'تأكد من صلاحيات المتصفح.');
         } finally {
             setIsEnablingPush(false);
@@ -155,20 +165,20 @@ export const NotificationBell = () => {
                         </div>}
                     </div>
 
-                    {isPushNotificationSupported() && pushPermission !== 'granted' && (
+                    {isPushNotificationSupported() && !pushStatus?.subscribed && (
                         <div className="p-3 bg-orange-50 border-b border-orange-100">
                             <button
                                 type="button"
                                 onClick={handleEnablePush}
-                                disabled={isEnablingPush || pushPermission === 'denied'}
+                                disabled={isEnablingPush || pushStatus?.permission === 'denied'}
                                 className="w-full min-h-11 px-4 rounded-xl bg-white text-orange-700 border border-orange-100 hover:bg-orange-600 hover:text-white hover:border-orange-600 disabled:opacity-60 disabled:cursor-not-allowed transition-all font-black text-xs flex items-center justify-center gap-2 shadow-sm"
                             >
                                 <Smartphone size={16} />
-                                {pushPermission === 'denied'
+                                {pushStatus?.permission === 'denied'
                                     ? 'الإشعارات مقفلة من إعدادات المتصفح'
                                     : isEnablingPush
                                         ? 'جاري التفعيل...'
-                                        : 'تفعيل إشعارات الموبايل والخلفية'}
+                                        : 'تفعيل إشعارات الخلفية'}
                             </button>
                         </div>
                     )}

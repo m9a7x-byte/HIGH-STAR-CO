@@ -1,3 +1,4 @@
+import { InstallAppButton } from '../../components/shared/InstallAppButton';
 import i18n from 'i18next';
 const t = i18n.t.bind(i18n);
 import React, { useId, useState } from 'react';
@@ -12,7 +13,8 @@ import { useToast } from '../../context/ToastContext';
 import {
     disablePushNotifications,
     enablePushNotifications,
-    getPushSubscriptionStatus
+    getPushSubscriptionStatus,
+    needsIOSHomeScreen
 } from '../../lib/pushNotifications';
 
 import { MapPin, ChevronDown, Check, Search } from 'lucide-react';
@@ -122,13 +124,17 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ onBack }) => {
     });
 
     const refreshPushStatus = async () => {
-        const status = await getPushSubscriptionStatus();
-        setPushStatus(status);
+        try {
+            setPushStatus(await getPushSubscriptionStatus(user?.id));
+        } catch (error) {
+            console.warn('Could not check this device’s notification subscription', error);
+            setPushStatus(previous => ({ ...previous, subscribed: false }));
+        }
     };
 
     useEffect(() => {
-        refreshPushStatus();
-    }, []);
+        void refreshPushStatus();
+    }, [user?.id]);
 
     const handleEnablePushNotifications = async () => {
         if (!user) return;
@@ -597,11 +603,11 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ onBack }) => {
                                             إشعارات هذا الجهاز
                                         </h3>
                                         <p className="text-sm text-gray-500 font-bold leading-relaxed">
-                                            فعّلها حتى توصلك الإشعارات على الموبايل أو الحاسبة حتى إذا التطبيق بالخلفية.
+                                            {needsIOSHomeScreen() ? t('web_app.push_ios') : 'فعّلها حتى توصلك الإشعارات على الموبايل أو الحاسبة حتى إذا التطبيق بالخلفية.'}
                                         </p>
                                         <div className="mt-4 flex flex-wrap gap-2">
                                             <span className={`px-3 py-1.5 rounded-xl text-[11px] font-black border ${pushStatus.supported ? 'bg-blue-50 text-blue-700 border-blue-100' : 'bg-gray-50 text-gray-500 border-gray-100'}`}>
-                                                {pushStatus.supported ? 'الجهاز يدعم إشعارات الخلفية' : 'هذا الجهاز لا يدعم إشعارات الخلفية'}
+                                                {pushStatus.supported ? 'الجهاز يدعم إشعارات الخلفية' : 'إشعارات الخلفية غير متاحة حالياً'}
                                             </span>
                                             <span className={`px-3 py-1.5 rounded-xl text-[11px] font-black border ${pushStatus.subscribed ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>
                                                 {pushStatus.subscribed ? 'مفعلة لهذا الجهاز' : 'غير مفعلة لهذا الجهاز'}
@@ -616,6 +622,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ onBack }) => {
                                 </div>
 
                                 <div className="flex flex-col gap-3 md:w-52">
+                                    <InstallAppButton />
                                     {pushStatus.subscribed ? (
                                         <Button
                                             type="button"

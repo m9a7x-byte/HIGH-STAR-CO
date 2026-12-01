@@ -1,4 +1,4 @@
-const roundMoney = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
+export const roundMoney = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
 
 export const calculateLineTotal = (quantity: number, unitPrice: number, meters = 0, meterPrice = 0) =>
     roundMoney(quantity * unitPrice + meters * meterPrice);

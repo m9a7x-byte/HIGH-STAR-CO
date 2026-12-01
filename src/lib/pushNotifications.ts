@@ -1,100 +1,96 @@
 import { User } from '../types';
 import { supabase } from './supabase';
+import { isAppleMobile, isStandaloneApp, registerPortalWorker } from './webApp';
 
-const VAPID_PUBLIC_KEY = import.meta.env.VITE_VAPID_PUBLIC_KEY;
+const VAPID_PUBLIC_KEY: string | undefined = import.meta.env.VITE_VAPID_PUBLIC_KEY;
 
-const urlBase64ToUint8Array = (base64String: string) => {
-  const padding = '='.repeat((4 - base64String.length % 4) % 4);
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-
-  for (let i = 0; i < rawData.length; i += 1) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-
-  return outputArray;
+const applicationServerKey = (key: string) => {
+    const padding = '='.repeat((4 - key.length % 4) % 4);
+    const decoded = atob((key + padding).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(decoded, character => character.charCodeAt(0));
 };
 
-export const isPushNotificationSupported = () => {
-  return Boolean(
-    VAPID_PUBLIC_KEY &&
-    'serviceWorker' in navigator &&
-    'PushManager' in window &&
-    'Notification' in window
-  );
+export const needsIOSHomeScreen = () => isAppleMobile() && !isStandaloneApp();
+
+export const isPushNotificationSupported = () => Boolean(
+    VAPID_PUBLIC_KEY && window.isSecureContext && !window.electronAPI && !needsIOSHomeScreen()
+    && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
+);
+
+const getPushPermission = () => 'Notification' in window ? Notification.permission : 'unsupported';
+
+const getDeviceSubscription = async () => {
+    if (!('serviceWorker' in navigator)) return null;
+    const registration = await navigator.serviceWorker.getRegistration('/');
+    return (await registration?.pushManager?.getSubscription()) ?? null;
 };
 
-export const getPushPermission = () => {
-  if (!('Notification' in window)) return 'unsupported';
-  return Notification.permission;
+const getStoredSubscription = async (userId: User['id'], endpoint: string) => {
+    const { data, error } = await supabase.from('push_subscriptions').select('disabled_at')
+        .eq('user_id', userId).eq('endpoint', endpoint).maybeSingle();
+    if (error) throw error;
+    return data;
 };
 
-export const getPushSubscriptionStatus = async () => {
-  const supported = isPushNotificationSupported();
-  const permission = getPushPermission();
+export const getPushSubscriptionStatus = async (userId?: User['id']) => {
+    const supported = isPushNotificationSupported();
+    const permission = getPushPermission();
+    if (!supported || permission !== 'granted' || userId == null) return { supported, permission, subscribed: false };
 
-  if (!supported || permission !== 'granted') {
-    return { supported, permission, subscribed: false };
-  }
-
-  const registration = await navigator.serviceWorker.getRegistration('/push-sw.js');
-  const subscription = await registration?.pushManager.getSubscription();
-
-  return { supported, permission, subscribed: Boolean(subscription) };
+    const subscription = await getDeviceSubscription();
+    const stored = subscription ? await getStoredSubscription(userId, subscription.endpoint) : null;
+    return { supported, permission, subscribed: Boolean(stored && !stored.disabled_at) };
 };
 
 export const enablePushNotifications = async (user: User) => {
-  if (!isPushNotificationSupported()) {
-    throw new Error('هذا المتصفح لا يدعم إشعارات الخلفية.');
-  }
+    if (!VAPID_PUBLIC_KEY || !isPushNotificationSupported()) {
+        throw new Error('إشعارات الخلفية غير متاحة في هذا المتصفح.');
+    }
 
-  const permission = await Notification.requestPermission();
-  if (permission !== 'granted') {
-    throw new Error('لم يتم منح صلاحية الإشعارات.');
-  }
+    const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+    if (permission !== 'granted') throw new Error('لم يتم منح صلاحية الإشعارات.');
 
-  const registration = await navigator.serviceWorker.register('/push-sw.js');
-  const existingSubscription = await registration.pushManager.getSubscription();
-  const subscription = existingSubscription || await registration.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
-  });
+    const registration = await registerPortalWorker();
+    if (!registration) throw new Error('تعذر تشغيل خدمة إشعارات الخلفية.');
 
-  const json = subscription.toJSON();
-  const endpoint = json.endpoint;
-  const p256dh = json.keys?.p256dh;
-  const auth = json.keys?.auth;
+    let existing = await registration.pushManager.getSubscription();
+    if (existing && !await getStoredSubscription(user.id, existing.endpoint)) {
+        // A browser subscription can outlive the account that created it.
+        await existing.unsubscribe();
+        existing = null;
+    }
 
-  if (!endpoint || !p256dh || !auth) {
-    throw new Error('تعذر إنشاء اشتراك الإشعارات لهذا الجهاز.');
-  }
+    const subscription = existing || await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: applicationServerKey(VAPID_PUBLIC_KEY)
+    });
+    const { endpoint, keys } = subscription.toJSON();
+    if (!endpoint || !keys?.p256dh || !keys?.auth) {
+        throw new Error('تعذر إنشاء اشتراك الإشعارات لهذا الجهاز.');
+    }
 
-  const { error } = await supabase.from('push_subscriptions').upsert({
-    user_id: user.id,
-    endpoint,
-    p256dh,
-    auth,
-    user_agent: navigator.userAgent,
-    disabled_at: null,
-    last_seen_at: new Date().toISOString()
-  }, { onConflict: 'endpoint' });
-
-  if (error) throw new Error(error.message);
-  return true;
+    const { error } = await supabase.from('push_subscriptions').upsert({
+        user_id: user.id,
+        endpoint,
+        p256dh: keys.p256dh,
+        auth: keys.auth,
+        user_agent: navigator.userAgent,
+        disabled_at: null,
+        last_seen_at: new Date().toISOString()
+    }, { onConflict: 'endpoint' });
+    if (error) {
+        if (!existing) await subscription.unsubscribe().catch(console.warn);
+        throw error;
+    }
 };
 
 export const disablePushNotifications = async () => {
-  if (!('serviceWorker' in navigator)) return;
-
-  const registration = await navigator.serviceWorker.getRegistration('/push-sw.js');
-  const subscription = await registration?.pushManager.getSubscription();
-  if (!subscription) return;
-
-  const endpoint = subscription.endpoint;
-  await subscription.unsubscribe();
-  await supabase
-    .from('push_subscriptions')
-    .update({ disabled_at: new Date().toISOString() })
-    .eq('endpoint', endpoint);
+    const subscription = await getDeviceSubscription();
+    if (!subscription) return;
+    const endpoint = subscription.endpoint;
+    const [, { error }] = await Promise.all([
+        subscription.unsubscribe(),
+        supabase.from('push_subscriptions').update({ disabled_at: new Date().toISOString() }).eq('endpoint', endpoint)
+    ]);
+    if (error) throw error;
 };

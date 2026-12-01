@@ -4436,5 +4436,11 @@
                   "desc_pay_balance":  "El bilen Galyndy Tölegi",
                   "desc_deduct":  "Kesmek",
                   "desc_payment":  "Töleg"
-              }
+              },
+  "web_app": {
+    "install": "Programmany gurna",
+    "install_ios": "iPhone ýa-da iPad-da Safari-de Paýlaş, soň Baş ekrana goş saýlaň.",
+    "install_browser": "Chrome ýa-da Edge menýusyndan programmany gurnaň. Mac-da Safari-den Dock-a goş saýlaň.",
+    "push_ios": "iOS 16.4 ýa-da täze wersiýada, baş ekrandan programmany açyň we profilde fon bildirişlerini işjeňleşdiriň."
+  }
 }
