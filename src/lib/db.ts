@@ -1113,7 +1113,8 @@ class SupabaseService {
     const user = this.users.find(user => String(user.id) === String(userId));
     if (!user) throw new Error('بيانات المستخدم غير موجودة');
     const [agentResult, ordersResult, transactionResult] = await Promise.all([
-      supabase.from('agent_details').select('current_balance').eq('id', agentId).single(),
+      // Keep PostgreSQL numeric precision for the RPC's exact balance comparison.
+      supabase.from('agent_details').select('current_balance::text').eq('id', agentId).single(),
       this.fetchAgentMovementOrders(agentId),
       input.transactionId !== undefined
         ? supabase.from('wallet_transactions').select('*').eq('id', input.transactionId).eq('agent_id', agentId).single()
@@ -1916,7 +1917,7 @@ class SupabaseService {
   }
 
   async recordAgentLoss(userId: User['id'], agentId: User['id'], amount: number, notes: string, cashRefund: boolean) {
-    const { data, error: readError } = await supabase.from('agent_details').select('current_balance').eq('id', agentId).single();
+    const { data, error: readError } = await supabase.from('agent_details').select('current_balance::text').eq('id', agentId).single();
     if (readError) throw readError;
     const { error } = await supabase.rpc('record_agent_loss', { p_agent_id: agentId, p_expected_balance: data.current_balance, p_amount: amount, p_notes: notes, p_cash_refund: cashRefund });
     if (error) throw error;

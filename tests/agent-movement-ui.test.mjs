@@ -20,11 +20,17 @@ function harness({ canEdit = true, fail = false, orders = [], canChangeOrderStat
   const agent = { id: 'agent', fullName: 'وكيل', email: 'agent@example.test', agentDetails: { currentBalance: -50, permissions: {} } };
   const calls = [];
   const errors = [];
-  const db = { users: [agent], orders, async updateOrderStatus(...args) { calls.push(args); if (failStatus) throw new Error("تعذر تغيير الحالة"); }, async saveAgentMovement(...args) { calls.push(args); if (fail) throw new Error('تعذر الحفظ'); }, getLogs: () => [] };
+  const db = {
+    users: [agent], orders,
+    async updateOrderStatus(...args) { calls.push(args); if (failStatus) throw new Error('تعذر تغيير الحالة'); },
+    async saveAgentMovement(...args) { calls.push(args); if (fail) throw new Error('تعذر الحفظ'); },
+    async recordAgentLoss(...args) { calls.push(args); },
+    getLogs: () => []
+  };
   const enums = new Proxy({}, { get: (_, key) => key });
   const dependencies = {
     react: { ...react, default: react },
-    'react-i18next': { useTranslation: () => ({ t: (key, fallback) => fallback || key }) },
+    'react-i18next': { useTranslation: () => ({ t: (key, fallback) => fallback || key, i18n: { resolvedLanguage: 'tr' } }) },
     '../../../lib/db': { db }, '../../../lib/agentMovements': movements, '../../../lib/dateUtils': dates,
     '../../../context/AuthContext': { useAuth: () => ({ user: { id: 'admin', fullName: 'محاسب', role: 'ADMIN' } }) },
     '../../../context/ToastContext': { useToast: () => ({ success: () => {}, error: message => errors.push(message), info: () => {} }) },
@@ -49,6 +55,11 @@ function harness({ canEdit = true, fail = false, orders = [], canChangeOrderStat
 const nodes = tree => tree && typeof tree === 'object' ? [tree, ...(tree.props?.children || []).flatMap(nodes)] : [];
 const text = tree => typeof tree === 'string' || typeof tree === 'number' ? String(tree) : (tree?.props?.children || []).map(text).join('');
 const control = (tree, title) => nodes(tree).find(node => node.props.title === title);
+const amountInput = (tree, id) => nodes(tree).find(node => node.type === 'input' && node.props.id === id);
+const enterAmount = (input, value, data) => input.props.onChange({
+  currentTarget: { value, selectionStart: value.length, setSelectionRange() {} },
+  nativeEvent: { inputType: 'insertText', data }
+});
 
 test('statement shows movement numbers before dates and controls for old and distributed deposits', () => {
   const app = harness();
@@ -66,12 +77,45 @@ test('editing previews only the balance difference and submits the original move
   const app = harness();
   control(app.render(), 'تعديل الحركة').props.onClick(); // newest deposit, #102
   let tree = app.render();
-  const amount = nodes(tree).find(node => node.type === 'input' && node.props.type === 'number');
-  amount.props.onChange({ target: { value: '30' } });
+  enterAmount(amountInput(tree, 'agent-wallet-amount'), '30');
   tree = app.render();
   assert.ok(text(tree).includes('$-70'));
   await nodes(tree).find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
   assert.deepEqual(app.calls, [['admin', 'agent', { transactionId: 102, amount: 30, notes: 'إيداع سابق', mode: 'deposit' }]]);
+});
+
+test('amounts are grouped in all three dialogs and submitted as numbers', async () => {
+  for (const [title, mode, expectedAmount] of [
+    ['تسديد / إضافة رصيد', 'settlement', 3000.5],
+    ['سحب رصيد', 'withdraw', -3000.5],
+    ['الخسارة', 'loss', 3000.5]
+  ]) {
+    const app = harness();
+    const isLoss = mode === 'loss';
+    const id = isLoss ? 'agent-loss-amount' : 'agent-wallet-amount';
+    nodes(app.render()).find(node => node.type === 'Button' && text(node).trim() === title).props.onClick();
+    const input = amountInput(app.render(), id);
+    for (const [pasted, rejected] of [['3,25', true], ['٣٬٠٠٠٫٥٠', false]]) {
+      let prevented = false;
+      input.props.onPaste({ clipboardData: { getData: () => pasted }, preventDefault() { prevented = true; } });
+      assert.equal(prevented, rejected);
+    }
+    enterAmount(input, '3000,', ',');
+    assert.equal(amountInput(app.render(), id).props.value, '3,000.');
+    enterAmount(input, '٣٠٠٠٫٥٠');
+    const tree = app.render();
+    assert.equal(amountInput(tree, id).props.value, '3,000.50');
+
+    if (isLoss) {
+      await nodes(tree).find(node => node.type === 'button' && text(node).includes('إضافة رصيد فقط')).props.onClick();
+      assert.deepEqual(app.calls[0], ['admin', 'agent', expectedAmount, '', false]);
+    } else {
+      await nodes(tree).find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+      assert.equal(app.calls[0][2].amount, expectedAmount);
+      assert.equal(app.calls[0][2].mode, mode);
+    }
+    assert.equal(app.calls.length, 1);
+  }
 });
 
 test('delete failure keeps the confirmation open and shows an error for retry', async () => {

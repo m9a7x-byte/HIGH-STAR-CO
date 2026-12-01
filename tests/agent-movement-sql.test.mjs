@@ -105,6 +105,22 @@ test('database corrections are atomic, reject stale data and enforce permissions
     const countBefore = (await db.query('SELECT count(*) AS n FROM wallet_transactions')).rows[0].n;
     await assert.rejects(db.query('SELECT public.record_agent_loss($1,$2,$3,$4,$5)', [agentId, -190, 10, '', true]), /audit failure/);
     assert.equal((await db.query('SELECT count(*) AS n FROM wallet_transactions')).rows[0].n, countBefore);
+
+    await db.exec('DROP TRIGGER fail_audit ON audit_logs');
+    await db.exec('UPDATE agent_details SET current_balance = -200.0000000000000001');
+    const precise = await snapshot();
+    const newMovement = { ...precise, transaction: undefined };
+    const deposit = plan(newMovement, 3000);
+    // A JSON number loses precision, while an RPC field read as text retains it.
+    await assert.rejects(save({ ...newMovement, balance: Number(precise.balance) }, deposit), /تغيّر رصيد/);
+    assert.deepEqual(await snapshot(), precise);
+    await save(newMovement, deposit);
+    state = await snapshot();
+    assert.equal(state.balance, '2799.9999999999999999');
+    const loss = balance => db.query('SELECT public.record_agent_loss($1,$2,$3,$4,$5)', [agentId, balance, 10, '', false]);
+    await assert.rejects(loss(Number(state.balance)), /تغيّر رصيد/);
+    await loss(state.balance);
+    assert.equal((await snapshot()).balance, '2809.9999999999999999');
   } finally {
     await db.close();
   }

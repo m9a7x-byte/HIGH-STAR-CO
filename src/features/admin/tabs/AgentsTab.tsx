@@ -122,8 +122,58 @@ const ModernTypeSelector = ({ value, onChange }: { value: AgentType, onChange: (
 
 const formatSignedMoney = (value: number) => `${value < 0 ? '-' : value > 0 ? '+' : ''}$${Math.abs(value).toLocaleString()}`;
 
+const agentAmountClass = 'w-full text-5xl font-black font-mono text-center bg-transparent outline-none text-[#0e3c63] placeholder:text-gray-200';
+const validAgentAmount = (value: string, amount: number) => /^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(value) && Number.isFinite(amount) && amount > 0;
+
+function formatAgentAmount(amount: string) {
+    const [whole, fraction] = amount.split('.');
+    const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return fraction === undefined ? grouped : `${grouped}.${fraction}`;
+}
+
+function normalizeAgentAmount(value: string) {
+    return value.trim()
+        .replace(/[٠-٩]/g, digit => String(digit.charCodeAt(0) - '٠'.charCodeAt(0)))
+        .replace(/[۰-۹]/g, digit => String(digit.charCodeAt(0) - '۰'.charCodeAt(0)))
+        .replaceAll('٬', ',')
+        .replace('٫', '.');
+}
+
+function validateAgentAmountPaste(event: React.ClipboardEvent<HTMLInputElement>) {
+    const pasted = normalizeAgentAmount(event.clipboardData.getData('text'));
+    if (!/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?|\.\d{1,2})$/.test(pasted)) {
+        event.preventDefault();
+    }
+}
+
+function updateAgentAmount(event: React.ChangeEvent<HTMLInputElement>, decimalComma: boolean, setAmount: (amount: string) => void) {
+    const input = event.currentTarget;
+    const caret = input.selectionStart ?? input.value.length;
+    const native = event.nativeEvent as InputEvent;
+    // A decimal key may emit a comma on localized keyboards. Existing grouping commas stay separate.
+    const value = decimalComma && native?.inputType === 'insertText' && native.data === ',' && caret > 0
+        ? input.value.slice(0, caret - 1) + '.' + input.value.slice(caret)
+        : input.value;
+    const raw = normalizeAgentAmount(value).replaceAll(',', '');
+    if (!/^\d*(?:\.\d{0,2})?$/.test(raw)) return;
+
+    const formatted = formatAgentAmount(raw);
+    if (input.value !== formatted) {
+        let remaining = normalizeAgentAmount(value.slice(0, caret)).replaceAll(',', '').length;
+        let position = 0;
+        while (remaining > 0 && position < formatted.length) {
+            if (formatted[position] !== ',') remaining--;
+            position++;
+        }
+        input.value = formatted;
+        input.setSelectionRange(position, position);
+    }
+    setAmount(raw);
+}
+
 export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, canChangeOrderStatus = false, canEditOrders = false, isSuperAdmin, onSelectAgent, onViewOrder }: any) => {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
+    const decimalComma = i18n?.resolvedLanguage === 'tr' || new Intl.NumberFormat().format(1.1).includes(',');
 
     const translateDesc = (desc: string) => {
         if (!desc) return '';
@@ -756,7 +806,7 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
         if (!walletModal.agent || !currentUser || !canEdit) return;
 
         const amount = Number(walletModal.amount);
-        if (!Number.isFinite(amount) || amount <= 0) { error(t('batch4.txt_fq1w8p_6980')); return; }
+        if (!validAgentAmount(walletModal.amount, amount)) { error(t('batch4.txt_fq1w8p_6980')); return; }
 
         setIsSubmitting(true);
         try {
@@ -800,7 +850,7 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
     const handleAgentLoss = async (mode: 'CREDIT_ONLY' | 'CASH_REFUND') => {
         if (isSubmitting || !lossModal.agent || !currentUser || !canEdit) return;
         const amount = Number(lossModal.amount);
-        if (!Number.isFinite(amount) || amount <= 0) { error('الرجاء إدخال مبلغ خسارة صحيح'); return; }
+        if (!validAgentAmount(lossModal.amount, amount)) { error('الرجاء إدخال مبلغ خسارة صحيح'); return; }
 
         const note = lossModal.notes.trim();
         setIsSubmitting(true);
@@ -1929,14 +1979,17 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
                             </div>
 
                             <div className="bg-gray-50 p-8 rounded-[2.5rem] border-2 border-dashed border-gray-200">
-                                <label className="block text-xs font-black text-gray-400 uppercase text-center mb-4 tracking-widest">مبلغ الخسارة ($)</label>
+                                <label htmlFor="agent-loss-amount" className="block text-xs font-black text-gray-400 uppercase text-center mb-4 tracking-widest">مبلغ الخسارة ($)</label>
                                 <input
-                                    type="number"
-                                    min="1"
-                                    className="w-full text-5xl font-black font-mono text-center bg-transparent outline-none text-[#0e3c63] placeholder:text-gray-200"
+                                    id="agent-loss-amount"
+                                    type="text"
+                                    inputMode="decimal"
+                                    dir="ltr"
+                                    className={agentAmountClass}
                                     placeholder="0"
-                                    value={lossModal.amount}
-                                    onChange={e => setLossModal(prev => ({ ...prev, amount: e.target.value }))}
+                                    value={formatAgentAmount(lossModal.amount)}
+                                    onPaste={validateAgentAmountPaste}
+                                    onChange={e => updateAgentAmount(e, decimalComma, amount => setLossModal(prev => ({ ...prev, amount })))}
                                     autoFocus
                                 />
                             </div>
@@ -1965,7 +2018,7 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
                                             <span className="block text-[10px] text-emerald-100 font-bold mt-1">ما تنحسب بالقاصة لأن ماكو كاش طالع</span>
                                         </span>
                                     </span>
-                                    <span className="font-mono font-black text-lg" dir="ltr">${Number(lossModal.amount || 0).toLocaleString()}</span>
+                                    <span className="font-mono font-black text-lg" dir="ltr">${(Number(lossModal.amount) || 0).toLocaleString('en-US')}</span>
                                 </button>
 
                                 <button
@@ -1981,7 +2034,7 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
                                             <span className="block text-[10px] text-amber-100 font-bold mt-1">ينسجل خروج كاش من القاصة</span>
                                         </span>
                                     </span>
-                                    <span className="font-mono font-black text-lg" dir="ltr">${Number(lossModal.amount || 0).toLocaleString()}</span>
+                                    <span className="font-mono font-black text-lg" dir="ltr">${(Number(lossModal.amount) || 0).toLocaleString('en-US')}</span>
                                 </button>
 
                                 <button
@@ -2013,9 +2066,21 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
                             </div>
                             <form onSubmit={handleWalletSubmit} className="p-10 pt-0 space-y-8">
                                 <div className="bg-gray-50 p-8 rounded-[2.5rem] border-2 border-dashed border-gray-200">
-                                    <label className="block text-xs font-black text-gray-400 uppercase text-center mb-4 tracking-widest">{t('batch4.k304')}</label>
+                                    <label htmlFor="agent-wallet-amount" className="block text-xs font-black text-gray-400 uppercase text-center mb-4 tracking-widest">{t('batch4.k304')}</label>
                                     <div className="relative">
-                                        <input type="number" min="0.01" step="0.01" dir="ltr" className="w-full text-5xl font-black font-mono text-center bg-transparent outline-none text-[#0e3c63] placeholder:text-gray-200" placeholder="0" value={walletModal.amount} onChange={e => setWalletModal({ ...walletModal, amount: e.target.value })} autoFocus required />
+                                        <input
+                                            id="agent-wallet-amount"
+                                            type="text"
+                                            inputMode="decimal"
+                                            dir="ltr"
+                                            className={agentAmountClass}
+                                            placeholder="0"
+                                            value={formatAgentAmount(walletModal.amount)}
+                                            onPaste={validateAgentAmountPaste}
+                                            onChange={e => updateAgentAmount(e, decimalComma, amount => setWalletModal(prev => ({ ...prev, amount })))}
+                                            autoFocus
+                                            required
+                                        />
                                     </div>
                                 </div>
 
