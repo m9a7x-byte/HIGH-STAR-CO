@@ -378,30 +378,31 @@ export const ReportsTab = ({ orders, products, agents, isDateInRange, onNavigate
                     <Card className="p-4 border-0 shadow-xl rounded-[2.5rem] bg-white flex-1 flex flex-col">
                         <div className="flex-1 space-y-3 p-1">
                             {reportData.recentOrders.map((order: any) => {
-                                const foamCartons = order.items
-                                    .filter((i: any) => {
-                                        const p = products.find((pr: any) => pr.id === i.productId);
-                                        const isAdh = p ? db.categories.find((c: any) => c.name === p.category)?.type === 'ADHESIVE' : false;
-                                        return !isAdh && getProductFamily(p, db.categories) === 'STYROFOAM' && !isPieceProduct(p, i.productSaleMode);
-                                    })
-                                    .reduce((acc: number, i: any) => acc + i.quantityCartons, 0);
-
-                                const foamMeters = order.items
-                                    .filter((i: any) => {
-                                        const p = products.find((pr: any) => pr.id === i.productId);
-                                        const isAdh = p ? db.categories.find((c: any) => c.name === p.category)?.type === 'ADHESIVE' : false;
-                                        return !isAdh && getProductFamily(p, db.categories) === 'STYROFOAM' && !isPieceProduct(p, i.productSaleMode);
-                                    })
-                                    .reduce((acc: number, i: any) => acc + i.quantityMeters, 0);
-
-                                const foamPieces = order.items.filter((i: OrderItem) => isPieceProduct(products.find((p: Product) => p.id === i.productId), i.productSaleMode)).reduce((sum: number, i: OrderItem) => sum + i.quantityCartons, 0);
-                                const adhBags = order.items
-                                    .filter((i: any) => {
-                                        const p = products.find((pr: any) => pr.id === i.productId);
-                                        const isAdh = p ? db.categories.find((c: any) => c.name === p.category)?.type === 'ADHESIVE' : false;
-                                        return isAdh;
-                                    })
-                                    .reduce((acc: number, i: any) => acc + i.quantityCartons, 0);
+                                let foamCartons = 0;
+                                let foamMeters = 0;
+                                let foamPieces = 0;
+                                let adhBags = 0;
+                                let paintQuantity = 0;
+                                for (const item of order.items as OrderItem[]) {
+                                    const details = item.isSpecialRequest ? item.specialRequestDetails : undefined;
+                                    if (details) {
+                                        if (details.family === 'ADHESIVE') adhBags += item.quantityCartons;
+                                        if (details.family === 'PAINT') paintQuantity += item.quantityCartons;
+                                        if (details.family === 'STYROFOAM') {
+                                            if (details.unit === 'METER') foamMeters += item.quantityCartons;
+                                            else foamCartons += item.quantityCartons;
+                                        }
+                                        continue;
+                                    }
+                                    const product = products.find((p: Product) => p.id === item.productId);
+                                    const family = getProductFamily(product, db.categories);
+                                    if (family === 'ADHESIVE') adhBags += item.quantityCartons;
+                                    if (isPieceProduct(product, item.productSaleMode)) foamPieces += item.quantityCartons;
+                                    else if (family === 'STYROFOAM') {
+                                        foamCartons += item.quantityCartons;
+                                        foamMeters += item.quantityMeters;
+                                    }
+                                }
 
                                 return (
                                     <div key={order.id} className="p-4 bg-gray-50/50 hover:bg-blue-50/30 border border-gray-100 rounded-[2rem] transition-all group relative overflow-hidden">
@@ -432,6 +433,7 @@ export const ReportsTab = ({ orders, products, agents, isDateInRange, onNavigate
                                             {foamCartons > 0 && <span className="bg-blue-100/50 text-[#0e3c63] px-2 py-1 rounded-lg text-[9px] font-black border border-blue-100 flex items-center gap-1"><Box size={10} /> {foamCartons} {t('batch4.k449')}</span>}
                                             {foamPieces > 0 && <span className="bg-blue-50 text-[#0e3c63] px-2 py-1 rounded-lg text-[9px] font-black">{foamPieces} قطعة</span>}
                                             {foamMeters > 0 && <span className="bg-sky-50 text-sky-700 px-2 py-1 rounded-lg text-[9px] font-black border border-sky-100 flex items-center gap-1"><Ruler size={10} /> {foamMeters} {t('batch4.txt_sqm')}</span>}
+                                            {paintQuantity > 0 && <Badge color="blue">{paintQuantity} {t('special_request.paint')}</Badge>}
                                             {adhBags > 0 && <span className="bg-purple-50 text-purple-700 px-2 py-1 rounded-lg text-[9px] font-black border border-purple-100 flex items-center gap-1"><Layers size={10} /> {adhBags} {t('batch4.k125')}</span>}
                                         </div>
                                     </div>

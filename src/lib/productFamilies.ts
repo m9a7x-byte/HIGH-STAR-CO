@@ -1,4 +1,4 @@
-import type { Category, Product, ProductSaleMode } from '../types';
+import type { Category, Product, ProductSaleMode, SpecialRequestDetails } from '../types';
 
 export type ProductFamily = 'STYROFOAM' | 'ADHESIVE' | 'PAINT';
 export const PAINT_CATEGORY = 'paints';
@@ -28,10 +28,17 @@ export const validateProductQuantities = (product: Product, categories: Category
     if (isPieceProduct(product, mode) && !Number.isInteger(count)) throw new Error('عدد القطع يجب أن يكون عدداً صحيحاً');
 };
 
-export const getCatalogCartCounts = (cart: Record<string, { c?: number; m?: number; isSpecial?: boolean; productSaleMode?: ProductSaleMode; productMetersPerCarton?: number }>, products: Product[], categories: Category[]) => {
+export const getCatalogCartCounts = (cart: Record<string, { c?: number; m?: number; isSpecial?: boolean; specialRequestDetails?: SpecialRequestDetails; productSaleMode?: ProductSaleMode; productMetersPerCarton?: number }>, products: Product[], categories: Category[]) => {
     const counts = { totalCartons: 0, totalBags: 0, totalBuckets: 0, totalPieces: 0 };
     for (const [id, quantity] of Object.entries(cart)) {
-        if (Number(id) < 0 || quantity.isSpecial) { counts.totalCartons += quantity.c || 0; continue; }
+        if (Number(id) < 0 || quantity.isSpecial) {
+            const details = quantity.specialRequestDetails;
+            if (details?.family === 'ADHESIVE') counts.totalBags += quantity.c || 0;
+            else if (details?.family === 'PAINT') counts.totalBuckets += quantity.c || 0;
+            else if (details?.family === 'STYROFOAM' && details.unit === 'METER') counts.totalCartons += details.equivalent ?? 0;
+            else counts.totalCartons += quantity.c || 0;
+            continue;
+        }
         const product = products.find(item => String(item.id) === id);
         if (!product) continue;
         const family = getProductFamily(product, categories);

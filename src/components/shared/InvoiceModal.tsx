@@ -7,6 +7,7 @@ import { Button } from '../ui';
 import { Order } from '../../types';
 import { db } from '../../lib/db';
 import { sortOrderItemsByProductCode } from '../../lib/orderItems';
+import { getSpecialRequestMeasurements, getSpecialRequestTitle, getSpecialRequestUnit } from '../../lib/specialRequests';
 import { createPortal, flushSync } from 'react-dom';
 
 interface InvoiceModalProps {
@@ -23,7 +24,8 @@ const quantityUnitKeys = {
     قطعة: 'invoice.unit_piece',
     كيس: 'invoice.unit_bag',
     سطلة: 'invoice.unit_bucket',
-    وحدة: 'invoice.unit_custom'
+    وحدة: 'invoice.unit_custom',
+    متر: 'invoice.unit_meter'
 } as const;
 
 export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSetting = true }: InvoiceModalProps) => {
@@ -59,16 +61,17 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
     const invoiceLines = sortOrderItemsByProductCode(order.items).map(item => {
         const product = productsById.get(String(item.productId));
         const isUnitPriced = !!(item.isSpecialRequest || item.productPaintType) || isUnitPricedProduct(product, db.categories, item.productSaleMode);
-        const unit = item.isSpecialRequest ? 'وحدة' : item.productPaintType ? 'سطلة' : getProductUnit(product, db.categories, item.productSaleMode);
+        const unit = item.isSpecialRequest ? getSpecialRequestUnit(item.specialRequestDetails) : item.productPaintType ? 'سطلة' : getProductUnit(product, db.categories, item.productSaleMode);
         const quantity = Number(item.quantityCartons || 0);
-        const metersPerCarton = Number(item.productMetersPerCarton ?? product?.metersPerCarton ?? 0);
-        const cartonMeters = isUnitPriced ? 0 : quantity * metersPerCarton;
-        const looseMeters = isUnitPriced ? 0 : Number(item.quantityMeters || 0);
+        const special = getSpecialRequestMeasurements(item.specialRequestDetails, quantity);
+        const metersPerCarton = item.isSpecialRequest ? special.metersPerCarton : Number(item.productMetersPerCarton ?? product?.metersPerCarton ?? 0);
+        const cartonMeters = item.isSpecialRequest ? special.cartonMeters : (isUnitPriced ? 0 : quantity * metersPerCarton);
+        const looseMeters = item.isSpecialRequest ? special.looseMeters : (isUnitPriced ? 0 : Number(item.quantityMeters || 0));
         const unitPriceMeter = metersPerCarton > 0 ? item.unitPriceCarton / metersPerCarton : item.unitPriceMeter || 0;
 
-        return { item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, unitPriceMeter };
+        return { item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, unitPriceMeter, equivalentCartons: special.equivalentCartons };
     });
-    const unitTotals: Record<keyof typeof quantityUnitKeys, number> = { كارتون: 0, قطعة: 0, كيس: 0, سطلة: 0, وحدة: 0 };
+    const unitTotals: Record<keyof typeof quantityUnitKeys, number> = { كارتون: 0, قطعة: 0, كيس: 0, سطلة: 0, وحدة: 0, متر: 0 };
     let cartonMetersTotal = 0;
     let looseMetersTotal = 0;
     for (const line of invoiceLines) {
@@ -334,7 +337,7 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-gray-100 print:divide-gray-400">
-                                    {invoiceLines.map(({ item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, unitPriceMeter }, index) => (
+                                    {invoiceLines.map(({ item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, unitPriceMeter, equivalentCartons }, index) => (
                                         <React.Fragment key={item.id}>
                                             <tr className={`text-sm print:text-[11px] ${item.isSpecialRequest ? 'bg-amber-50 print:bg-white' : ''}`}>
                                                 <td className="p-3 print:p-1.5 text-center font-mono font-bold text-gray-400 print:text-black border-l print:border-gray-300">
@@ -343,8 +346,14 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                                 <td className="p-3 print:p-1.5 font-black text-gray-800 print:font-bold">
                                                     <div className="flex items-center gap-2">
                                                         {item.isSpecialRequest && <Sparkles size={12} className="text-amber-500 fill-amber-500 print:hidden" />}
-                                                        {item.productName || product?.name || item.productCode}
+                                                        <span className="min-w-0 break-words">{getSpecialRequestTitle(item) || (item.specialRequestDetails ? t('batch3.txt_8m4b5f_5353') : item.productName || product?.name || item.productCode)}</span>
                                                     </div>
+                                                    {item.isSpecialRequest && item.specialRequestNote && (
+                                                        <p className="mt-1 flex items-start gap-1 text-xs font-medium text-amber-800 print:hidden">
+                                                            <MessageSquare size={12} className="mt-0.5 shrink-0" aria-label={t('special_request.note')} />
+                                                            <span className="min-w-0 whitespace-pre-line break-words">{item.specialRequestNote}</span>
+                                                        </p>
+                                                    )}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-gray-500 print:text-black">{item.productPaintType || product?.paintType ? `${item.productPaintType || product?.paintType} — ${item.productDimensions}` : item.productDimensions}{item.paintColor && <p className="mt-1 text-xs font-bold text-[#0e3c63] whitespace-pre-line">الألوان: {item.paintColor}</p>}</td>
                                                 <td className="p-3 print:p-1.5 text-center font-bold">
@@ -353,15 +362,18 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                                         <span className="text-[10px] text-slate-600 print:hidden">{t(quantityUnitKeys[unit])}</span>
                                                         {isUnitPriced && <span className="hidden text-[10px] opacity-50 print:inline">{unit}</span>}
                                                     </span>
+                                                    {equivalentCartons !== undefined && (
+                                                        <span className="block whitespace-nowrap text-[10px] text-slate-600">{renderLineQuantity(equivalentCartons)} {t('invoice.unit_carton')}</span>
+                                                    )}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-mono">
                                                     {looseMeters > 0 ? renderLineQuantity(looseMeters) : '-'}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-mono">
-                                                    {isUnitPriced ? '-' : renderLineQuantity(metersPerCarton)}
+                                                    {isUnitPriced && metersPerCarton <= 0 ? '-' : renderLineQuantity(metersPerCarton)}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-bold">
-                                                    {isUnitPriced ? '-' : renderLineQuantity(cartonMeters + looseMeters)}
+                                                    {isUnitPriced && cartonMeters + looseMeters <= 0 ? '-' : renderLineQuantity(cartonMeters + looseMeters)}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-mono price-col">
                                                     {isUnitPriced ? (
@@ -374,16 +386,6 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                                     {`$${formatAmount(item.totalPrice || 0)}`}
                                                 </td>
                                             </tr>
-                                            {item.isSpecialRequest && (
-                                                <tr className="bg-amber-50/50 print:bg-white border-t border-amber-100 print:border-black">
-                                                    <td colSpan={printMode === 'no-price' ? 7 : 9} className="p-4 py-3 print:p-1 print:pr-2">
-                                                        <div className="flex items-start gap-2">
-                                                            <MessageSquare size={14} className="text-amber-400 shrink-0 mt-0.5 print:hidden" />
-                                                            <p className="text-xs font-bold text-amber-800 print:text-black italic">{t('invoice.custom_dimensions_note')}</p>
-                                                        </div>
-                                                    </td>
-                                                </tr>
-                                            )}
                                         </React.Fragment>
                                     ))}
                                 </tbody>

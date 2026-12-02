@@ -1,3 +1,4 @@
+import type { OrderItem } from '../../../types';
 import { getProductUnit } from '../../../lib/productFamilies';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -17,7 +18,9 @@ import { AgentType, UserRole, User as UserType, ProductionStatus, PaymentStatus,
 import { PaginationControl } from '../../../components/shared/PaginationControl';
 import { PROVINCES_IRAQ } from '../../../lib/constants';
 import { db } from '../../../lib/db';
-import { sortOrderItemsByProductCode } from '../../../lib/orderItems';
+import { sortOrderItemsByProductCode, toOrderUpdateItem } from '../../../lib/orderItems';
+import { SpecialRequestEditor } from '../../../components/shared/SpecialRequestEditor';
+import { getSpecialRequestTitle, getSpecialRequestUnit } from '../../../lib/specialRequests';
 import { useAuth } from '../../../context/AuthContext';
 import { useToast } from '../../../context/ToastContext';
 import carbonFibre from '../../../assets/patterns/carbon-fibre.png';
@@ -213,7 +216,8 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
     const [agentOrderPage, setAgentOrderPage] = useState(0);
     const [agentOrderRowsPerPage, setAgentOrderRowsPerPage] = useState(10);
     const [agentOrderPaymentModal, setAgentOrderPaymentModal] = useState<{ order: Order | null, amount: string, editingPaymentId: number | null, editAmount: string }>({ order: null, amount: '', editingPaymentId: null, editAmount: '' });
-    const [agentOrderEditModal, setAgentOrderEditModal] = useState<{ order: Order | null, items: any[], discountValue: number, discountType: 'FIXED' | 'PERCENT' }>({ order: null, items: [], discountValue: 0, discountType: 'FIXED' });
+    const [agentOrderEditModal, setAgentOrderEditModal] = useState<{ order: Order | null, items: OrderItem[], discountValue: number, discountType: 'FIXED' | 'PERCENT' }>({ order: null, items: [], discountValue: 0, discountType: 'FIXED' });
+    const [editedSpecialIndex, setEditedSpecialIndex] = useState<number | null>(null);
 
     const [orderStatusModal, setOrderStatusModal] = useState<{ order: Order; nextStatus: ProductionStatus } | null>(null);
     const [savingOrderStatus, setSavingOrderStatus] = useState(false);
@@ -779,20 +783,8 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
         const order = agentOrderEditModal.order;
         if (!order) return;
         try {
-            const payload = agentOrderEditModal.items.map(item => ({
-                productId: item.productId,
-                paintColor: item.paintColor,
-        productSaleMode: item.productSaleMode,
-                productMetersPerCarton: item.productMetersPerCarton,
-                qMeters: item.quantityMeters,
-                qCartons: item.quantityCartons,
-                isSpecialRequest: item.isSpecialRequest,
-                specialRequestNote: item.specialRequestNote,
-                unitPriceCarton: item.unitPriceCarton,
-                unitPriceMeter: item.unitPriceMeter,
-                priceAdjustmentNote: item.priceAdjustmentNote
-            }));
-            await db.updateOrder(currentUser!.id, order.id, payload, 0, agentOrderEditModal.discountValue, agentOrderEditModal.discountType);
+            const payload = agentOrderEditModal.items.map(toOrderUpdateItem);
+            await db.updateOrder(currentUser!.id, order.id, payload, 0, agentOrderEditModal.discountValue, agentOrderEditModal.discountType, { expectedOrder: order });
             success('تم تعديل الطلب');
             setAgentOrderEditModal({ order: null, items: [], discountValue: 0, discountType: 'FIXED' });
         } catch (err: any) {
@@ -1924,16 +1916,18 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
                         <div className="p-6 overflow-y-auto custom-scrollbar space-y-4">
                             {agentOrderEditModal.items.map((item, idx) => (
                                 <div key={item.id || idx} className="bg-gray-50 rounded-2xl border border-gray-100 p-4 grid grid-cols-1 md:grid-cols-[1fr_auto] gap-4 items-center">
-                                    <div><div className="font-mono font-black text-[#0e3c63]">{item.productName || item.productCode}</div><div className="text-[10px] text-gray-400 font-bold">{item.productDimensions}</div></div>
+                                    <div><div className="font-mono font-black text-[#0e3c63]">{getSpecialRequestTitle(item) || (item.specialRequestDetails ? t('batch3.txt_8m4b5f_5353') : item.productName || item.productCode)}</div><div className="text-[10px] text-gray-400 font-bold">{item.productDimensions}</div></div>
                                     <div className="flex items-center gap-2">
-                                        <label className="text-[10px] font-black text-gray-400">{item.productPaintType ? "سطلة" : getProductUnit(db.products.find(p => p.id == item.productId), db.categories, item.productSaleMode)}</label>
-                                        <input type="number" min="0" value={item.quantityCartons} onChange={e => {
+                                        <label className="text-[10px] font-black text-gray-400">{item.isSpecialRequest ? getSpecialRequestUnit(item.specialRequestDetails) : item.productPaintType ? "سطلة" : getProductUnit(db.products.find(p => p.id == item.productId), db.categories, item.productSaleMode)}</label>
+                                         {item.isSpecialRequest ? (
+                                            <span className="font-bold">{item.quantityCartons}</span>
+                                        ) : (<input type="number" min="0" value={item.quantityCartons} onChange={e => {
                                             const next = [...agentOrderEditModal.items];
                                             next[idx].quantityCartons = Math.max(0, Number(e.target.value));
                                             next[idx].totalPrice = (next[idx].quantityCartons * next[idx].unitPriceCarton) + (next[idx].quantityMeters * (next[idx].unitPriceMeter || 0));
                                             setAgentOrderEditModal(prev => ({ ...prev, items: next }));
-                                        }} className="w-20 h-10 bg-white border border-gray-200 rounded-xl text-center font-black outline-none focus:border-[#0e3c63]" />
-                                        {item.unitPriceMeter > 0 && (
+                                        }} className="w-20 h-10 bg-white border border-gray-200 rounded-xl text-center font-black outline-none focus:border-[#0e3c63]" />)}
+                                        {!item.isSpecialRequest && item.unitPriceMeter > 0 && (
                                             <>
                                                 <label className="text-[10px] font-black text-gray-400">متر</label>
                                                 <input type="number" min="0" value={item.quantityMeters} onChange={e => {
@@ -1944,6 +1938,7 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
                                                 }} className="w-20 h-10 bg-white border border-gray-200 rounded-xl text-center font-black outline-none focus:border-[#0e3c63]" />
                                             </>
                                         )}
+                                        {item.isSpecialRequest && agentOrderEditModal.order?.productionStatus !== ProductionStatus.COMPLETED && <button type="button" onClick={() => setEditedSpecialIndex(idx)} className="rounded-xl bg-amber-100 px-3 py-2 text-xs font-bold text-amber-800">{t('special_request.edit')}</button>}
                                         <div className="font-mono font-black text-emerald-600 min-w-[100px] text-left">${(item.totalPrice || 0).toLocaleString()}</div>
                                     </div>
                                 </div>
@@ -1955,6 +1950,28 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
                         </div>
                     </form>
                 </div>
+            )}
+
+            {editedSpecialIndex !== null && agentOrderEditModal.items[editedSpecialIndex] && (
+                <SpecialRequestEditor
+                    family="STYROFOAM"
+                    item={agentOrderEditModal.items[editedSpecialIndex]}
+                    allowPrice
+                    onClose={() => setEditedSpecialIndex(null)}
+                    onSave={([updated]) => {
+                        setAgentOrderEditModal(previous => ({
+                            ...previous,
+                            items: previous.items.map((item, index) => index === editedSpecialIndex ? {
+                                ...item,
+                                ...updated,
+                                id: item.id,
+                                productCode: item.productCode,
+                                productDimensions: item.productDimensions
+                            } : item)
+                        }));
+                        setEditedSpecialIndex(null);
+                    }}
+                />
             )}
 
             {/* Agent Loss Modal */}

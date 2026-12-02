@@ -1,5 +1,6 @@
 import { getProductUnit, isUnitPricedProduct } from '../../lib/productFamilies';
 import { useTranslation } from 'react-i18next';
+import { getSpecialRequestTitle } from '../../lib/specialRequests';
 import React from 'react';
 import { X, PlayCircle, MapPin, AlertTriangle, Box, Package } from 'lucide-react';
 import { Order, OrderItem } from '../../types';
@@ -37,6 +38,10 @@ export const ProductionConfirmationModal: React.FC<ProductionConfirmationModalPr
     // Helper to determine unit label
     const getUnitLabel = (item: OrderItem) => {
         if (item.isSpecialRequest) {
+            const details = item.specialRequestDetails;
+            if (details?.family === 'STYROFOAM') {
+                return `${item.quantityCartons} ${t(details.unit === 'METER' ? 'production.meter' : 'production.carton')}`;
+            }
             return `${item.quantityCartons} ${item.quantityCartons > 0 && item.quantityCartons <= 10 ? t('production.units') : t('production.unit')}`;
         }
 
@@ -96,7 +101,7 @@ export const ProductionConfirmationModal: React.FC<ProductionConfirmationModalPr
                                             <Package size={20} />
                                         </div>
                                         <div>
-                                            <h4 className="font-black text-gray-800 text-sm font-mono">{item.productName || db.products.find(p => String(p.id) === String(item.productId))?.name || item.productCode}</h4>
+                                            <h4 className="font-black text-gray-800 text-sm font-mono">{getSpecialRequestTitle(item) || (item.specialRequestDetails ? t('batch3.txt_8m4b5f_5353') : item.productName || db.products.find(p => String(p.id) === String(item.productId))?.name || item.productCode)}</h4>
                                             <p className="text-[10px] text-gray-400 font-bold">{item.isSpecialRequest ? t('production.custom_dimensions') : item.productDimensions}</p>
                                             {item.paintColor && <p className="mt-1 text-xs font-bold text-[#0e3c63] whitespace-pre-line">الألوان: {item.paintColor}</p>}
                                         </div>

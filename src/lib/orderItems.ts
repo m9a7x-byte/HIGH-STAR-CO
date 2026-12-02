@@ -1,3 +1,5 @@
+import type { OrderItem } from '../types';
+
 export const sortOrderItemsByProductCode = <T extends { productCode?: string }>(items: T[]): T[] => {
     return items
         .map((item, index) => ({ item, index }))
@@ -7,3 +9,8 @@ export const sortOrderItemsByProductCode = <T extends { productCode?: string }>(
         })
         .map(({ item }) => item);
 };
+export const toOrderUpdateItem = (item: OrderItem) => ({
+    ...item,
+    qMeters: item.quantityMeters,
+    qCartons: item.quantityCartons
+});

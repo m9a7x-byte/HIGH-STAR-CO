@@ -1,4 +1,5 @@
 import { getProductUnit, isUnitPricedProduct } from '../../../lib/productFamilies';
+import { getSpecialRequestMeasurements, getSpecialRequestTitle, getSpecialRequestUnit } from '../../../lib/specialRequests';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
     CheckCircle2,
@@ -53,6 +54,7 @@ interface MergedItem {
     productName?: string;
     paintColor?: string;
     isSpecialRequest?: boolean;
+    equivalentCartons?: number;
     specialRequestNote?: string;
     invoiceRefs: MergedInvoiceRef[];
     agentRefs: MergedAgentRef[];
@@ -88,7 +90,7 @@ const getItemKey = (item: OrderItem) => [
     item.productCode || '',
     item.productDimensions || '',
     item.paintColor?.trim() || '',
-    item.isSpecialRequest ? item.specialRequestNote || 'SPECIAL' : 'STANDARD',
+    item.isSpecialRequest ? JSON.stringify([item.specialRequestDetails, item.specialRequestNote]) : 'STANDARD',
 ].join('|');
 
 export const InvoiceMergeTab = ({ orders, products, onViewOrder }: InvoiceMergeTabProps) => {
@@ -145,19 +147,21 @@ export const InvoiceMergeTab = ({ orders, products, onViewOrder }: InvoiceMergeT
             order.items.forEach(item => {
                 const productInfo = categoryByProductId.get(String(item.productId));
                 const product = productInfo?.product;
-                const isAdhesive = isUnitPricedProduct(product, db.categories, item.productSaleMode) || !!item.productPaintType;
-                const unitLabel = item.productPaintType ? 'سطلة' : getProductUnit(product, db.categories, item.productSaleMode);
-                const metersPerCarton = isAdhesive ? 0 : Number(item.productMetersPerCarton ?? product?.metersPerCarton ?? 0);
-                const totalMeters = isAdhesive ? 0 : ((Number(item.quantityCartons || 0) * metersPerCarton) + Number(item.quantityMeters || 0));
-                const key = `${getItemKey(item)}|${unitLabel}|${metersPerCarton}`;
-                const existing = map.get(key);
+                const isAdhesive = !!item.isSpecialRequest || isUnitPricedProduct(product, db.categories, item.productSaleMode) || !!item.productPaintType;
+                const unitLabel = item.isSpecialRequest ? getSpecialRequestUnit(item.specialRequestDetails) : item.productPaintType ? 'سطلة' : getProductUnit(product, db.categories, item.productSaleMode);
                 const itemCartons = Number(item.quantityCartons || 0);
-                const itemMeters = Number(item.quantityMeters || 0);
+                const special = getSpecialRequestMeasurements(item.specialRequestDetails, itemCartons);
+                const itemMeters = item.isSpecialRequest ? special.looseMeters : Number(item.quantityMeters || 0);
+                const metersPerCarton = item.isSpecialRequest ? special.metersPerCarton : (isAdhesive ? 0 : Number(item.productMetersPerCarton ?? product?.metersPerCarton ?? 0));
+                const totalMeters = item.isSpecialRequest ? special.cartonMeters + itemMeters : (isAdhesive ? 0 : itemCartons * metersPerCarton + itemMeters);
+                const key = JSON.stringify([getItemKey(item), unitLabel, metersPerCarton]);
+                const existing = map.get(key);
 
                 if (existing) {
                     existing.quantityCartons += itemCartons;
                     existing.quantityMeters += itemMeters;
                     existing.totalMeters += totalMeters;
+                    if (special.equivalentCartons !== undefined) existing.equivalentCartons = (existing.equivalentCartons ?? 0) + special.equivalentCartons;
                     existing.totalPrice += Number(item.totalPrice || 0);
 
                     if (!existing.invoiceRefs.some(ref => String(ref.orderId) === String(order.id))) {
@@ -197,10 +201,11 @@ export const InvoiceMergeTab = ({ orders, products, onViewOrder }: InvoiceMergeT
                     totalPrice: Number(item.totalPrice || 0),
                     isAdhesive,
                     unitLabel,
-                    productName: item.productName || product?.name,
+                    productName: getSpecialRequestTitle(item) || (item.specialRequestDetails ? 'طلب خاص' : item.productName || product?.name),
                     paintColor: item.paintColor,
                     isSpecialRequest: item.isSpecialRequest,
                     specialRequestNote: item.specialRequestNote,
+                    equivalentCartons: special.equivalentCartons,
                     invoiceRefs: [{ orderId: order.id, agentName: order.agentName }],
                     agentRefs: [{
                         agentId: order.agentId,
@@ -284,9 +289,6 @@ export const InvoiceMergeTab = ({ orders, products, onViewOrder }: InvoiceMergeT
     const selectedInvoiceLabel = selectedOrders.map(order => `#${order.id}`).join('، ');
 
     const renderMergedTable = (print = false) => {
-        const noteColSpan = print && printMode === 'no-price'
-            ? 7 + (showInvoiceColumn ? 1 : 0) + (showAgentColumn ? 1 : 0)
-            : 9 + (showInvoiceColumn ? 1 : 0) + (showAgentColumn ? 1 : 0);
         const totalLabelColSpan = 3 + (showInvoiceColumn ? 1 : 0);
 
         return (
@@ -339,23 +341,16 @@ export const InvoiceMergeTab = ({ orders, products, onViewOrder }: InvoiceMergeT
                                 <tr className={`text-[11px] print:text-[9px] leading-tight ${item.isSpecialRequest ? 'bg-amber-50 print:bg-white' : ''}`}>
                                     <td className="seq-cell px-1 py-0 print:px-1 print:py-0 text-center font-mono text-[7px] leading-none font-bold text-gray-400 print:text-black border-l print:border-gray-300 whitespace-nowrap">{index + 1}</td>
                                     {showInvoiceColumn && <td className="p-1.5 print:p-1 font-mono font-black text-[#0e3c63] print:text-black break-words">{invoiceText}</td>}
-                                    <td className="p-1.5 print:p-1 font-black text-gray-800 print:font-bold break-words">{item.productName || item.productCode}{item.paintColor && <p className="mt-1 text-[10px] font-bold whitespace-pre-line">الألوان: {item.paintColor}</p>}</td>
+                                    <td className="p-1.5 print:p-1 font-black text-gray-800 print:font-bold break-words">{item.productName || item.productCode}{!print && item.isSpecialRequest && item.specialRequestNote && <p className="mt-1 whitespace-pre-line break-words text-[10px] font-medium text-amber-800 print:hidden">{item.specialRequestNote}</p>}{item.paintColor && <p className="mt-1 text-[10px] font-bold whitespace-pre-line">الألوان: {item.paintColor}</p>}</td>
                                     <td className="p-1.5 print:p-1 text-gray-500 print:text-black break-words">{item.productDimensions}</td>
-                                    <td className="p-1.5 print:p-1 text-center font-bold">{formatNumber(item.quantityCartons)} {item.unitLabel}</td>
-                                    <td className="p-1.5 print:p-1 text-center font-mono">{item.isAdhesive || item.quantityMeters <= 0 ? '-' : formatNumber(item.quantityMeters)}</td>
-                                    <td className="p-1.5 print:p-1 text-center font-mono">{item.isAdhesive ? '-' : formatNumber(item.metersPerCarton)}</td>
-                                    <td className="p-1.5 print:p-1 text-center font-bold">{item.isAdhesive ? '-' : formatNumber(item.totalMeters)}</td>
+                                    <td className="p-1.5 print:p-1 text-center font-bold">{formatNumber(item.quantityCartons)} {item.unitLabel}{item.equivalentCartons !== undefined && <span className="block">{formatNumber(item.equivalentCartons)} كارتون</span>}</td>
+                                    <td className="p-1.5 print:p-1 text-center font-mono">{item.quantityMeters <= 0 || (item.isAdhesive && !item.isSpecialRequest) ? '-' : formatNumber(item.quantityMeters)}</td>
+                                    <td className="p-1.5 print:p-1 text-center font-mono">{item.isAdhesive && item.metersPerCarton <= 0 ? '-' : formatNumber(item.metersPerCarton)}</td>
+                                    <td className="p-1.5 print:p-1 text-center font-bold">{item.isAdhesive && item.totalMeters <= 0 ? '-' : formatNumber(item.totalMeters)}</td>
                                     <td className="p-1.5 print:p-1 text-center font-mono price-col">{unitPrice > 0 ? `$${unitPrice % 1 === 0 ? unitPrice.toLocaleString() : unitPrice.toFixed(2)}` : '-'}</td>
                                     <td className="p-1.5 print:p-1 text-center font-mono font-black price-col">{formatMoney(item.totalPrice)}</td>
                                     {showAgentColumn && <td className="p-1.5 print:p-1 text-gray-600 print:text-black break-words">{agentsText}</td>}
                                 </tr>
-                                {item.isSpecialRequest && item.specialRequestNote && (
-                                    <tr className="bg-amber-50/50 print:bg-white border-t border-amber-100 print:border-black">
-                                        <td colSpan={noteColSpan} className="p-2 print:p-1 text-[10px] font-bold text-amber-800 print:text-black">
-                                            طلب خاص: {item.specialRequestNote}
-                                        </td>
-                                    </tr>
-                                )}
                             </React.Fragment>
                         );
                     })}

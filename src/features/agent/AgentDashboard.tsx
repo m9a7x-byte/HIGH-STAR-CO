@@ -16,7 +16,7 @@ import { ADHESIVE_CATEGORY } from '../../lib/constants';
 import { compareProductsAlphabetically } from '../../lib/productSort';
 import { getCartProductPrices, getAdjustedProductPrices } from '../../lib/pricing';
 
-import { CatalogTab } from './tabs/CatalogTab';
+import { CatalogTab, type CatalogCartEntry as AgentCartEntry } from './tabs/CatalogTab';
 import { HistoryTab } from './tabs/HistoryTab';
 import { QueueTab } from './tabs/QueueTab';
 import { FinanceTab } from './tabs/FinanceTab';
@@ -24,21 +24,6 @@ import { usePresence } from '../../hooks/usePresence';
 import { ProfileTab } from '../shared/ProfileTab';
 
 const scrollToPageStart = () => requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'instant' }));
-
-type AgentCartEntry = {
-    m: number;
-    c: number;
-    isSpecial?: boolean;
-    specialNote?: string;
-    productCode?: string;
-    productDimensions?: string;
-    unitPriceCarton?: number;
-    unitPriceMeter?: number;
-    priceAdjustmentNote?: string;
-    paintColor?: string;
-    productSaleMode?: 'CARTON' | 'PIECE';
-    productMetersPerCarton?: number;
-};
 
 export const AgentDashboard = () => {
     const { user } = useAuth();
@@ -228,7 +213,9 @@ export const AgentDashboard = () => {
                     isSpecialRequest: true,
                     specialNote: qData.specialNote,
                     specialRequestNote: qData.specialNote,
-                    productCode: qData.productCode || 'طلب خاص (إنتاج)',
+                    specialRequestDetails: qData.specialRequestDetails,
+                    // The server identifies approved prices by product code during agent edits.
+                    productCode: qData.productCode || (includePricing ? 'طلب خاص ' + crypto.randomUUID() : 'طلب خاص (إنتاج)'),
                     productDimensions: qData.productDimensions || 'حسب الطلب',
                     unitPriceCarton: qData.unitPriceCarton || 0,
                     unitPriceMeter: qData.unitPriceMeter || 0,
@@ -279,6 +266,7 @@ export const AgentDashboard = () => {
                 productMetersPerCarton: item.productMetersPerCarton,
                 isSpecial: item.isSpecialRequest,
                 specialNote: item.specialRequestNote,
+                specialRequestDetails: item.specialRequestDetails,
                 productCode: item.productCode,
                 productDimensions: item.productDimensions,
                 unitPriceCarton: item.unitPriceCarton,
@@ -300,10 +288,20 @@ export const AgentDashboard = () => {
         setCart({});
     };
 
+    const requiresCartonEquivalent = db.vehicleConfig.orderConstraintMode === 'LOCKED' &&
+        Object.values<AgentCartEntry>(cart).some(({ specialRequestDetails: details }) =>
+            details?.family === 'STYROFOAM' && details.unit === 'METER' && details.equivalent === undefined
+        );
+
     const handleOrderSubmit = async () => {
         if (orderSubmitBusy.current) return;
         if (maintenanceMode) {
             toast.error(t('agent_dashboard.sorry'), maintenanceMessage);
+            return;
+        }
+
+        if (requiresCartonEquivalent) {
+            toast.error(t('special_request.required_cartons'));
             return;
         }
 
@@ -315,7 +313,7 @@ export const AgentDashboard = () => {
             const items = buildCartItemsPayload(Boolean(editingAgentOrder));
             if (editingAgentOrder) {
                 const editedOrderId = editingAgentOrder.id;
-                await db.updateOrderByAgent(user!.id, editingAgentOrder.id, items);
+                await db.updateOrderByAgent(user!.id, editingAgentOrder.id, items, editingAgentOrder);
                 setLockedAgentEditOrderIds(prev => Array.from(new Set([...prev, String(editedOrderId)])));
                 const refreshedOrders = db.getOrders(user!.id, UserRole.AGENT).map(order =>
                     order.id == editedOrderId ? { ...order, agentEditUnlocked: false } : order
@@ -498,9 +496,10 @@ export const AgentDashboard = () => {
                                         </div>
                                     )}
 
+                                    {requiresCartonEquivalent && <p role="alert" className="mt-3 text-sm font-bold text-red-700">{t('special_request.required_cartons')}</p>}
                                     <Button 
                                         onClick={handleOrderSubmit} 
-                                        disabled={isOrderSubmitting || cartItemCount === 0 || maintenanceMode || isOverLimit}
+                                        disabled={isOrderSubmitting || cartItemCount === 0 || maintenanceMode || isOverLimit || requiresCartonEquivalent}
                                         variant={maintenanceMode ? "secondary" : "primary"} 
                                         className="w-full mt-6 text-lg py-4 shadow-xl"
                                     >

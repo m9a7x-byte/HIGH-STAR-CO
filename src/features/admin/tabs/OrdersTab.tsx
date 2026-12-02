@@ -22,12 +22,8 @@ import { sortOrderItemsByProductCode } from '../../../lib/orderItems';
 import { getAdjustedProductPrices } from '../../../lib/pricing';
 import { calculateLineTotal, calculateOrderTotals, roundMoney } from '../../../lib/orderMoney';
 
-interface SpecialItemRow {
-    id: string;
-    note: string;
-    qty: string;
-    price: string;
-}
+import { SpecialRequestEditor } from '../../../components/shared/SpecialRequestEditor';
+import { getSpecialRequestTitle, getSpecialRequestUnit } from '../../../lib/specialRequests';
 
 type PriceEditScope = 'edit' | 'manual';
 type PriceField = 'unitPriceCarton' | 'unitPriceMeter';
@@ -65,12 +61,6 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
     const [editSearchType, setEditSearchType] = useState<'STYROFOAM' | 'ADHESIVE' | 'PAINT'>('STYROFOAM');
     const [paymentModal, setPaymentModal] = useState<{ order: Order | null, amount: string, editingPaymentId: number | null, editAmount: string }>({ order: null, amount: '', editingPaymentId: null, editAmount: '' });
 
-    // Edit Order Special Request Repeater
-    const [editSpecialModal, setEditSpecialModal] = useState(false);
-    const [editSpecialItems, setEditSpecialItems] = useState<SpecialItemRow[]>([
-        { id: Math.random().toString(), note: '', qty: '0', price: '0' }
-    ]);
-
     // Production Confirmation State
     const [productionConfirmationOrder, setProductionConfirmationOrder] = useState<Order | null>(null);
     const [showPricingErrorModal, setShowPricingErrorModal] = useState(false);
@@ -82,18 +72,37 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
     // Manual Order State
     const [manualOrderModal, setManualOrderModal] = useState(false);
     const [manualOrderAgentId, setManualOrderAgentId] = useState<number | 'ALL'>('ALL');
-    const [manualOrderItems, setManualOrderItems] = useState<any[]>([]);
+    const [manualOrderItems, setManualOrderItems] = useState<OrderItem[]>([]);
     const [manualDiscount, setManualDiscount] = useState<number>(0);
     const [manualDiscountType, setManualDiscountType] = useState<'FIXED' | 'PERCENT'>('FIXED');
     const [manualOrderSearch, setManualOrderSearch] = useState('');
     const [manualOrderSearchType, setManualOrderSearchType] = useState<'STYROFOAM' | 'ADHESIVE' | 'PAINT'>('STYROFOAM');
     const [manualCustomPricePercentage, setManualCustomPricePercentage] = useState('');
 
-    // Manual Order Special Request Repeater
-    const [manualSpecialModal, setManualSpecialModal] = useState(false);
-    const [manualSpecialItems, setManualSpecialItems] = useState<SpecialItemRow[]>([
-        { id: Math.random().toString(), note: '', qty: '0', price: '0' }
-    ]);
+    const [specialEditor, setSpecialEditor] = useState<{ scope: PriceEditScope; index?: number } | null>(null);
+    const specialEditorItems = specialEditor?.scope === 'manual' ? manualOrderItems : editingOrderItems;
+    const editedSpecial = specialEditor?.index === undefined ? undefined : specialEditorItems[specialEditor.index];
+
+    const saveSpecialItems = (items: OrderItem[]) => {
+        if (!specialEditor) return;
+        const { scope, index } = specialEditor;
+        const setItems = scope === 'manual' ? setManualOrderItems : setEditingOrderItems;
+        setItems(current => {
+            if (index === undefined) {
+                const next = [...current, ...items];
+                return scope === 'edit' ? sortOrderItemsByProductCode(next) : next;
+            }
+            return current.map((item, itemIndex) => itemIndex === index ? {
+                ...item,
+                ...items[0],
+                id: item.id,
+                productCode: item.productCode,
+                productDimensions: item.productDimensions,
+                priceAdjustmentNote: item.unitPriceCarton !== items[0].unitPriceCarton ? 'سعر يدوي' : item.priceAdjustmentNote
+            } : item);
+        });
+        setSpecialEditor(null);
+    };
 
     useEffect(() => {
         setIsLoading(true);
@@ -326,99 +335,6 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
         }
     };
 
-    // Special Request Repeater Helpers (Used in Edit and Manual)
-    const addSpecialRow = (setter: React.Dispatch<React.SetStateAction<SpecialItemRow[]>>) => {
-        setter(prev => [...prev, { id: Math.random().toString(), note: '', qty: '0', price: '0' }]);
-    };
-
-    const removeSpecialRow = (setter: React.Dispatch<React.SetStateAction<SpecialItemRow[]>>, id: string) => {
-        setter(prev => prev.length > 1 ? prev.filter(item => item.id !== id) : [{ id: Math.random().toString(), note: '', qty: '0', price: '0' }]);
-    };
-
-    const updateSpecialRow = (setter: React.Dispatch<React.SetStateAction<SpecialItemRow[]>>, id: string, field: keyof SpecialItemRow, value: string) => {
-        let cleanValue = value;
-
-        // Prevent leading zeros for qty and price
-        if (field === 'qty' || field === 'price') {
-            if (value === '') {
-                cleanValue = '';
-            } else {
-                // Convert to number and back to string to remove leading zeros (e.g. "05" -> 5 -> "5")
-                cleanValue = Number(value).toString();
-            }
-        }
-
-        setter(prev => prev.map(item => item.id === id ? { ...item, [field]: cleanValue } : item));
-    };
-
-    // Add Specials to Edit Order
-    const handleConfirmEditSpecials = () => {
-        // Validate quantities
-        const zeroQty = editSpecialItems.find(i => Number(i.qty) <= 0);
-        if (zeroQty) {
-            toast.error('يرجى تحديد كمية أكبر من 0 لجميع البنود');
-            return;
-        }
-
-        const valid = editSpecialItems.filter(i => i.note.trim() !== '');
-        if (valid.length === 0) {
-            toast.error('يرجى كتابة وصف للطلب');
-            return;
-        }
-
-        const newItems: OrderItem[] = valid.map((item, idx) => ({
-            id: Date.now() + idx,
-            productId: -1,
-            productCode: 'طلب خاص',
-            productDimensions: 'أبعاد مخصصة',
-            quantityCartons: Number(item.qty),
-            quantityMeters: 0,
-            unitPriceCarton: Number(item.price),
-            unitPriceMeter: 0,
-            totalPrice: Number(item.qty) * Number(item.price),
-            isSpecialRequest: true,
-            specialRequestNote: item.note
-        }));
-
-        setEditingOrderItems(prev => sortOrderItemsByProductCode([...prev, ...newItems]));
-        setEditSpecialModal(false);
-        setEditSpecialItems([{ id: Math.random().toString(), note: '', qty: '0', price: '0' }]);
-    };
-
-    // Add Specials to Manual Order
-    const handleConfirmManualSpecials = () => {
-        // Validate quantities
-        const zeroQty = manualSpecialItems.find(i => Number(i.qty) <= 0);
-        if (zeroQty) {
-            toast.error('يرجى تحديد كمية أكبر من 0 لجميع البنود');
-            return;
-        }
-
-        const valid = manualSpecialItems.filter(i => i.note.trim() !== '');
-        if (valid.length === 0) {
-            toast.error('يرجى كتابة وصف للطلب');
-            return;
-        }
-
-        const newItems = valid.map((item, idx) => ({
-            id: Date.now() + idx,
-            productId: -1,
-            productCode: 'طلب خاص',
-            productDimensions: 'أبعاد مخصصة',
-            quantityCartons: Number(item.qty),
-            quantityMeters: 0,
-            unitPriceCarton: Number(item.price),
-            unitPriceMeter: 0,
-            totalPrice: Number(item.qty) * Number(item.price),
-            isSpecialRequest: true,
-            specialRequestNote: item.note
-        }));
-
-        setManualOrderItems(prev => [...prev, ...newItems]);
-        setManualSpecialModal(false);
-        setManualSpecialItems([{ id: Math.random().toString(), note: '', qty: '0', price: '0' }]);
-    };
-
     const metersInCarton = (item: OrderItem) => {
         const product = products.find((p: Product) => p.id == item.productId);
         if (item.isSpecialRequest || isUnitPricedProduct(product, db.categories, item.productSaleMode)) return 0;
@@ -639,7 +555,8 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                 qMeters: i.quantityMeters,
                 qCartons: i.quantityCartons,
                 isSpecial: i.isSpecialRequest,
-                specialNote: i.specialRequestNote
+                specialNote: i.specialRequestNote,
+                specialRequestDetails: i.specialRequestDetails
             }));
             await db.createOrder(manualOrderAgentId, itemsPayload, 0, true, currentUser?.fullName, currentUser?.id, {
                 items: manualOrderItems, discountValue: manualDiscount, discountType: manualDiscountType
@@ -918,7 +835,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                     <button onClick={() => setEditSearchType('ADHESIVE')} className={`py-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 ${editSearchType === 'ADHESIVE' ? 'bg-white text-purple-600 shadow-md' : 'text-gray-400'}`}><Layers size={16} /> لاصق</button>
                                                     <button onClick={() => setEditSearchType('PAINT')} className={`py-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 ${editSearchType === 'PAINT' ? 'bg-white text-purple-600 shadow-md' : 'text-gray-400'}`}><Layers size={16} /> أصباغ</button>
                                                 </div>
-                                                <button onClick={() => setEditSpecialModal(true)} className="px-6 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-black text-xs flex flex-col items-center justify-center shadow-lg gap-1 transition-all active:scale-95">
+                                                <button disabled={Boolean(priceEditTarget) || isOrderSaving} onClick={() => setSpecialEditor({ scope: 'edit' })} className="px-6 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-black text-xs flex flex-col items-center justify-center shadow-lg gap-1 transition-all active:scale-95">
                                                     <Sparkles size={18} />
                                                     طلب خاص
                                                 </button>
@@ -969,7 +886,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                                         </span>
                                                                     </Tooltip>
                                                                 )}
-                                                                <span className="font-black text-[#0e3c63] block font-mono text-xl leading-7 whitespace-normal break-words">{item.productName || products.find((p: any) => String(p.id) === String(item.productId))?.name || item.productCode}</span>
+                                                                <span className="font-black text-[#0e3c63] block font-mono text-xl leading-7 whitespace-normal break-words">{getSpecialRequestTitle(item) || (item.specialRequestDetails ? 'طلب خاص' : item.productName || products.find((p: any) => String(p.id) === String(item.productId))?.name || item.productCode)}</span>
                                                             </div>
                                                         </div>
                                                         <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 max-w-full">
@@ -977,10 +894,11 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                                 {item.isSpecialRequest ? 'طلب خاص' : (itemFamily === 'PAINT' ? 'أصباغ' : itemFamily === 'ADHESIVE' ? 'مادة لاصقة' : 'فلين')}
                                                             </span>
                                                             <span className={`max-w-full px-3 py-1.5 rounded-xl border text-[10px] font-black leading-5 whitespace-normal break-words ${item.isSpecialRequest ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-slate-50 text-slate-500 border-slate-200'}`}>
-                                                                {item.isSpecialRequest ? 'وحدة إنتاج خاصة' : item.productDimensions}{item.paintColor && <span className="block text-[#0e3c63] whitespace-pre-line">الألوان: {item.paintColor}</span>}
+                                                                {item.isSpecialRequest ? getSpecialRequestUnit(item.specialRequestDetails) : item.productDimensions}{item.paintColor && <span className="block text-[#0e3c63] whitespace-pre-line">الألوان: {item.paintColor}</span>}
                                                             </span>
                                                         </div>
-                                                        {item.isSpecialRequest && <p className="basis-full text-[10px] text-amber-700 font-bold mt-1 bg-white/50 px-2 py-1 rounded w-fit max-w-full break-words whitespace-normal line-clamp-2">"{item.specialRequestNote}"</p>}
+                                                        {item.isSpecialRequest && canEditQuantities && <button type="button" disabled={Boolean(priceEditTarget) || isOrderSaving} onClick={() => setSpecialEditor({ scope: 'edit', index: idx })} className="rounded-xl border border-amber-200 bg-white px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100">تعديل الطلب الخاص</button>}
+                                                        {item.isSpecialRequest && item.specialRequestNote && <p className="basis-full text-[10px] text-amber-700 font-bold mt-1 bg-white/50 px-2 py-1 rounded w-fit max-w-full break-words whitespace-normal line-clamp-2">"{item.specialRequestNote}"</p>}
                                                     </div>
 
                                                     <div className={`w-full overflow-x-auto custom-scrollbar p-2 rounded-2xl border ${item.isSpecialRequest ? 'bg-white border-amber-100 shadow-sm' : 'bg-slate-50 border-slate-200'}`}>
@@ -989,9 +907,9 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                             {/* Cartons Qty */}
                                                             <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
                                                                 <label className="text-[8px] font-black text-gray-400 block mb-1 uppercase">
-                                                                    {item.isSpecialRequest ? 'الكمية' : itemUnit}
+                                                                    {item.isSpecialRequest ? getSpecialRequestUnit(item.specialRequestDetails) : itemUnit}
                                                                 </label>
-                                                                {!canEditQuantities ? <div className="w-14 p-2 bg-white border border-gray-100 rounded-xl text-center font-black text-lg text-gray-400 shadow-inner">{item.quantityCartons}</div> : <input type="number" min="0" className="w-20 p-2 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus:border-[#0e3c63] outline-none" value={item.quantityCartons} onChange={(e) => { const n = [...editingOrderItems]; n[idx].quantityCartons = Math.max(0, Number(e.target.value)); n[idx].totalPrice = calculateLineTotal(n[idx].quantityCartons, n[idx].unitPriceCarton, n[idx].quantityMeters, n[idx].unitPriceMeter || 0); setEditingOrderItems(n); }} />}
+                                                                {!canEditQuantities || item.isSpecialRequest ? <div className="w-14 p-2 bg-white border border-gray-100 rounded-xl text-center font-black text-lg text-gray-400 shadow-inner">{item.quantityCartons}</div> : <input type="number" min="0" className="w-20 p-2 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus:border-[#0e3c63] outline-none" value={item.quantityCartons} onChange={(e) => { const n = [...editingOrderItems]; n[idx].quantityCartons = Math.max(0, Number(e.target.value)); n[idx].totalPrice = calculateLineTotal(n[idx].quantityCartons, n[idx].unitPriceCarton, n[idx].quantityMeters, n[idx].unitPriceMeter || 0); setEditingOrderItems(n); }} />}
                                                             </div>
 
                                                             <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-sm">
@@ -1253,7 +1171,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                 <button onClick={() => setManualOrderSearchType('ADHESIVE')} className={`py-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 ${manualOrderSearchType === 'ADHESIVE' ? 'bg-white text-purple-600 shadow-sm' : 'text-gray-400'}`}><Layers size={16} /> لاصق</button>
                                                 <button onClick={() => setManualOrderSearchType('PAINT')} className={`py-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 ${manualOrderSearchType === 'PAINT' ? 'bg-white text-purple-600 shadow-sm' : 'text-gray-400'}`}><Layers size={16} /> أصباغ</button>
                                             </div>
-                                            <button onClick={() => setManualSpecialModal(true)} className="px-6 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-black text-xs flex flex-col items-center justify-center shadow-lg gap-1 transition-all active:scale-95">
+                                            <button disabled={Boolean(priceEditTarget) || isManualSaving} onClick={() => setSpecialEditor({ scope: 'manual' })} className="px-6 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-black text-xs flex flex-col items-center justify-center shadow-lg gap-1 transition-all active:scale-95">
                                                 <Sparkles size={18} />
                                                 طلب خاص
                                             </button>
@@ -1302,7 +1220,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                                             </span>
                                                                         </Tooltip>
                                                                     )}
-                                                                    <span className="font-black text-[#0e3c63] block text-lg leading-7 whitespace-normal break-words">{item.productName || products.find((p: any) => String(p.id) === String(item.productId))?.name || item.productCode}</span>
+                                                                    <span className="font-black text-[#0e3c63] block text-lg leading-7 whitespace-normal break-words">{getSpecialRequestTitle(item) || (item.specialRequestDetails ? 'طلب خاص' : item.productName || products.find((p: any) => String(p.id) === String(item.productId))?.name || item.productCode)}</span>
                                                                 </div>
                                                             </div>
                                                             <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 max-w-full">
@@ -1310,17 +1228,18 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                                     {item.isSpecialRequest ? 'طلب خاص' : (itemFamily === 'PAINT' ? 'أصباغ' : itemFamily === 'ADHESIVE' ? 'مادة لاصقة' : 'فلين')}
                                                                 </span>
                                                                 <span className={`max-w-full px-3 py-1.5 rounded-xl border text-[10px] font-black leading-5 whitespace-normal break-words ${item.isSpecialRequest ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-slate-50 text-slate-500 border-slate-200'}`}>
-                                                                    {item.isSpecialRequest ? 'وحدة إنتاج خاصة' : item.productDimensions}{item.paintColor && <span className="block text-[#0e3c63] whitespace-pre-line">الألوان: {item.paintColor}</span>}
+                                                                    {item.isSpecialRequest ? getSpecialRequestUnit(item.specialRequestDetails) : item.productDimensions}{item.paintColor && <span className="block text-[#0e3c63] whitespace-pre-line">الألوان: {item.paintColor}</span>}
                                                                 </span>
                                                             </div>
-                                                            {item.isSpecialRequest && <p className="basis-full text-[10px] text-amber-700 font-bold mt-1 bg-white/50 px-2 py-0.5 rounded w-fit max-w-full break-words whitespace-normal line-clamp-2">"{item.specialRequestNote}"</p>}
+                                                            {item.isSpecialRequest && <button type="button" disabled={Boolean(priceEditTarget) || isManualSaving} onClick={() => setSpecialEditor({ scope: 'manual', index: idx })} className="rounded-xl border border-amber-200 bg-white px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100">تعديل الطلب الخاص</button>}
+                                                            {item.isSpecialRequest && item.specialRequestNote && <p className="basis-full text-[10px] text-amber-700 font-bold mt-1 bg-white/50 px-2 py-0.5 rounded w-fit max-w-full break-words whitespace-normal line-clamp-2">"{item.specialRequestNote}"</p>}
                                                         </div>
 
                                                         <div className={`w-full overflow-x-auto custom-scrollbar p-2 rounded-2xl border ${item.isSpecialRequest ? 'bg-white border-amber-100 shadow-sm' : 'bg-slate-50 border-slate-200'}`}>
                                                             <div className="flex min-w-max justify-center gap-2 items-end">
                                                             <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-                                                                <label className="text-[9px] font-black text-gray-400 block mb-1 uppercase">{item.isSpecialRequest ? 'العدد' : itemUnit}</label>
-                                                                <input
+                                                                <label className="text-[9px] font-black text-gray-400 block mb-1 uppercase">{item.isSpecialRequest ? getSpecialRequestUnit(item.specialRequestDetails) : itemUnit}</label>
+                                                                {item.isSpecialRequest ? <div className="w-20 py-2 font-black text-lg">{item.quantityCartons}</div> : (<input
                                                                     type="number"
                                                                     min="1"
                                                                     className="w-24 h-10 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus:border-[#0e3c63] outline-none shadow-sm"
@@ -1332,7 +1251,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                                         n[idx].totalPrice = (val * n[idx].unitPriceCarton) + (n[idx].quantityMeters * (n[idx].unitPriceMeter || 0));
                                                                         setManualOrderItems(n);
                                                                     }}
-                                                                />
+                                                                />)}
                                                             </div>
 
                                                             {!isAdhesive && !item.isSpecialRequest && (
@@ -1444,60 +1363,6 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                 </div>
             )}
 
-            {/* --- MANUAL SPECIAL REQUEST REPEATER MODAL --- */}
-            {manualSpecialModal && (
-                <div className="fixed inset-0 bg-[#0e3c63]/60 backdrop-blur-sm z-[1000] flex items-center justify-center p-4 overflow-y-auto !mt-0">
-                    <div className="bg-white rounded-[2.5rem] w-full max-w-2xl shadow-2xl overflow-hidden border-t-[10px] border-amber-500 my-8">
-                        <div className="p-8 pb-4 text-center">
-                            <div className="w-16 h-16 bg-amber-100 text-amber-600 rounded-2xl flex items-center justify-center mx-auto mb-4">
-                                <Sparkles size={32} />
-                            </div>
-                            <h3 className="text-2xl font-black text-gray-800">إضافة طلبات خاصة (يدوي)</h3>
-                            <p className="text-sm text-gray-400 font-bold mt-1">تسجيل منتجات بمواصفات مخصصة دفعة واحدة</p>
-                        </div>
-                        <div className="px-8 pb-8 space-y-6">
-                            <div className="space-y-4 max-h-[50vh] overflow-y-auto custom-scrollbar p-2">
-                                {manualSpecialItems.map((item, idx) => (
-                                    <div key={item.id} className="p-5 bg-gray-50 border-2 border-gray-100 rounded-3xl space-y-4 relative">
-                                        <div className="flex justify-between items-center">
-                                            <Badge color="yellow">طلب خاص #{idx + 1}</Badge>
-                                            <button onClick={() => removeSpecialRow(setManualSpecialItems, item.id)} className="text-gray-300 hover:text-red-500"><Trash2 size={18} /></button>
-                                        </div>
-                                        <div className="space-y-2">
-                                            <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mr-1">وصف الطلب</label>
-                                            <textarea
-                                                className="w-full h-24 bg-white border-2 border-gray-100 rounded-2xl p-4 font-bold outline-none focus:border-amber-500 transition-all text-gray-700 text-sm"
-                                                placeholder="وصف المنتج..."
-                                                value={item.note}
-                                                onChange={e => updateSpecialRow(setManualSpecialItems, item.id, 'note', e.target.value)}
-                                            />
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-4">
-                                            <div className="space-y-2">
-                                                <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mr-1">الكمية</label>
-                                                <input type="number" className="w-full h-12 bg-white border-2 border-gray-100 rounded-xl px-4 font-black text-lg outline-none focus:border-amber-500" value={item.qty} onChange={e => updateSpecialRow(setManualSpecialItems, item.id, 'qty', e.target.value)} />
-                                            </div>
-                                            <div className="space-y-2">
-                                                <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mr-1">السعر ($)</label>
-                                                <input type="number" className="w-full h-12 bg-white border-2 border-amber-200 rounded-xl px-4 font-black text-lg text-amber-700 outline-none focus:border-amber-500" value={item.price} onChange={e => updateSpecialRow(setManualSpecialItems, item.id, 'price', e.target.value)} />
-                                            </div>
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-
-                            <button onClick={() => addSpecialRow(setManualSpecialItems)} className="w-full py-4 border-2 border-dashed border-amber-200 rounded-2xl text-amber-600 font-black text-sm flex items-center justify-center gap-2 hover:bg-amber-50 transition-all"><Plus size={18} /> إضافة طلب خاص آخر</button>
-
-                            <div className="flex gap-3 pt-2">
-                                <Button onClick={handleConfirmManualSpecials} className="flex-1 bg-amber-500 hover:bg-amber-600 text-white h-16 rounded-2xl font-black shadow-lg">إضافة للقائمة</Button>
-                                <button onClick={() => { setManualSpecialModal(false); setManualSpecialItems([{ id: Math.random().toString(), note: '', qty: '0', price: '0' }]); }} className="px-8 h-16 bg-gray-100 text-gray-500 rounded-2xl font-bold hover:bg-gray-200">إلغاء</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* --- EDIT SPECIAL REQUEST REPEATER MODAL --- */}
             {productionConfirmationOrder && (
                 <ProductionConfirmationModal
                     order={productionConfirmationOrder}
@@ -1505,56 +1370,14 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                     onConfirm={handleConfirmProductionMove}
                 />
             )}
-            {editSpecialModal && (
-                <div className="fixed inset-0 bg-[#0e3c63]/60 backdrop-blur-sm z-[1000] flex items-center justify-center p-4 overflow-y-auto !mt-0">
-                    <div className="bg-white rounded-[2.5rem] w-full max-w-2xl shadow-2xl overflow-hidden border-t-[10px] border-amber-500 my-8">
-                        <div className="p-8 pb-4 text-center">
-                            <div className="w-16 h-16 bg-amber-100 text-amber-600 rounded-2xl flex items-center justify-center mx-auto mb-4">
-                                <Sparkles size={32} />
-                            </div>
-                            <h3 className="text-2xl font-black text-gray-800">تعديل: إضافة طلبات خاصة</h3>
-                            <p className="text-sm text-gray-400 font-bold mt-1">إضافة مواد خاصة للقائمة الحالية دفعة واحدة</p>
-                        </div>
-                        <div className="px-8 pb-8 space-y-6">
-                            <div className="space-y-4 max-h-[50vh] overflow-y-auto custom-scrollbar p-2">
-                                {editSpecialItems.map((item, idx) => (
-                                    <div key={item.id} className="p-5 bg-gray-50 border-2 border-gray-100 rounded-3xl space-y-4 relative">
-                                        <div className="flex justify-between items-center">
-                                            <Badge color="yellow">طلب خاص #{idx + 1}</Badge>
-                                            <button onClick={() => removeSpecialRow(setEditSpecialItems, item.id)} className="text-gray-300 hover:text-red-500"><Trash2 size={18} /></button>
-                                        </div>
-                                        <div className="space-y-2">
-                                            <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mr-1">وصف الطلب</label>
-                                            <textarea
-                                                className="w-full h-24 bg-white border-2 border-gray-100 rounded-2xl p-4 font-bold outline-none focus:border-amber-500 transition-all text-gray-700 text-sm"
-                                                placeholder="وصف المنتج..."
-                                                value={item.note}
-                                                onChange={e => updateSpecialRow(setEditSpecialItems, item.id, 'note', e.target.value)}
-                                            />
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-4">
-                                            <div className="space-y-2">
-                                                <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mr-1">الكمية</label>
-                                                <input type="number" className="w-full h-12 bg-white border-2 border-gray-100 rounded-xl px-4 font-black text-lg outline-none focus:border-amber-500" value={item.qty} onChange={e => updateSpecialRow(setEditSpecialItems, item.id, 'qty', e.target.value)} />
-                                            </div>
-                                            <div className="space-y-2">
-                                                <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mr-1">السعر ($)</label>
-                                                <input type="number" className="w-full h-12 bg-white border-2 border-amber-200 rounded-xl px-4 font-black text-lg text-amber-700 outline-none focus:border-amber-500" value={item.price} onChange={e => updateSpecialRow(setEditSpecialItems, item.id, 'price', e.target.value)} />
-                                            </div>
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-
-                            <button onClick={() => addSpecialRow(setEditSpecialItems)} className="w-full py-4 border-2 border-dashed border-amber-200 rounded-2xl text-amber-600 font-black text-sm flex items-center justify-center gap-2 hover:bg-amber-50 transition-all"><Plus size={18} /> إضافة طلب خاص آخر</button>
-
-                            <div className="flex gap-3 pt-2">
-                                <Button onClick={handleConfirmEditSpecials} className="flex-1 bg-amber-500 hover:bg-amber-600 text-white h-16 rounded-2xl font-black shadow-lg">إضافة للقائمة</Button>
-                                <button onClick={() => { setEditSpecialModal(false); setEditSpecialItems([{ id: Math.random().toString(), note: '', qty: '0', price: '0' }]); }} className="px-8 h-16 bg-gray-100 text-gray-500 rounded-2xl font-bold hover:bg-gray-200">إلغاء</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+            {specialEditor && (
+                <SpecialRequestEditor
+                    family={specialEditor.scope === 'edit' ? editSearchType : manualOrderSearchType}
+                    item={editedSpecial}
+                    allowPrice
+                    onClose={() => setSpecialEditor(null)}
+                    onSave={saveSpecialItems}
+                />
             )}
         </div>
     );

@@ -55,6 +55,30 @@ test('agents cannot create money, forge paid invoices or send broadcasts; valid 
     assert.equal((await db.query("SELECT count(*) AS n FROM notifications WHERE title='طلب جديد'")).rows[0].n, 2);
     assert.equal(Number((await db.query('SELECT current_balance FROM agent_details')).rows[0].current_balance), 50);
     await db.exec(`SELECT set_config('request.jwt.claim.sub','${admin}',false); SET ROLE authenticated;`);
+    const pricedSpecial = {
+      id: 'priced', productId: -1, productCode: 'طلب خاص (إنتاج)', isSpecialRequest: true,
+      specialRequestDetails: { family: 'STYROFOAM', title: 'Foam panel', unit: 'CARTON' },
+      quantityCartons: 2, quantityMeters: 0, unitPriceCarton: 20, unitPriceMeter: 0, totalPrice: 40
+    };
+    await db.query('UPDATE orders SET items=$1, agent_edit_unlocked=true WHERE id=$2', [[pricedSpecial], result.rows[0].id]);
+    await db.exec('RESET ROLE');
+    await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)", [agent]);
+    await db.exec('SET ROLE authenticated');
+    const newSpecial = {
+      ...pricedSpecial, id: 'new', productCode: 'طلب خاص 52317e31-1894-4b21-bca3-d413cc2388d1',
+      specialRequestDetails: { family: 'STYROFOAM', title: 'Foam strip', unit: 'METER', equivalent: 2 },
+      specialRequestNote: 'Preview only',
+      quantityCartons: 25, unitPriceCarton: 0, totalPrice: 0
+    };
+    const updateItems = items => db.query('UPDATE orders SET items=$1 WHERE id=$2 RETURNING items,total_amount', [items, result.rows[0].id]);
+    await assert.rejects(updateItems([pricedSpecial, { ...newSpecial, productCode: pricedSpecial.productCode }]), /السعر المعتمد/);
+    const accepted = (await updateItems([pricedSpecial, newSpecial])).rows[0];
+    assert.deepEqual(accepted.items[1].specialRequestDetails, newSpecial.specialRequestDetails);
+    assert.equal(accepted.items[1].specialRequestNote, 'Preview only');
+    assert.equal(Number(accepted.total_amount), 40);
+    await db.exec('RESET ROLE');
+    await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)", [admin]);
+    await db.exec('SET ROLE authenticated');
     assert.equal((await db.query('UPDATE agent_details SET current_balance=50 RETURNING id')).rows.length, 1);
     await db.query('INSERT INTO notifications(user_id,title) VALUES($1,$2)', [agent, 'مصرح']);
     await assert.rejects(db.query('INSERT INTO wallet_transactions(agent_id,amount,payment_details) VALUES($1,$2,$3)', [agent, 100, { reversal: { kind: 'order_charge_reversal' } }]), /القيد العكسي/);

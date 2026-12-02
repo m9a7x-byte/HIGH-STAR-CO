@@ -4,18 +4,18 @@ import i18n from 'i18next';
 const t = i18n.t.bind(i18n);
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Search, AlertTriangle, Box, Layers, ShoppingBag, PaintBucket, Sparkles, MessageSquare, Plus, Check, RotateCcw, Trash2, ArrowUpAZ, ArrowDownAZ, DollarSign, Edit, X } from 'lucide-react';
-import { Card, Badge, Button } from '../../../components/ui';
-import { AgentType, Product, User } from '../../../types';
+import { Search, AlertTriangle, Box, Layers, ShoppingBag, PaintBucket, Sparkles, MessageSquare, Plus, Check, Trash2, ArrowUpAZ, ArrowDownAZ, DollarSign, Edit, X } from 'lucide-react';
+import { Card, Button } from '../../../components/ui';
+import { AgentType, OrderItem, Product, SpecialRequestDetails, User } from '../../../types';
 import { STYROFOAM_CATEGORIES, ADHESIVE_CATEGORY } from '../../../lib/constants';
 import { db } from '../../../lib/db';
-import { useToast } from '../../../context/ToastContext';
 import { ProductSortMode, sortProductsForCatalog } from '../../../lib/productSort';
 import { getCartProductPrices } from '../../../lib/pricing';
 import { isPieceProduct } from '../../../lib/productFamilies';
+import { SpecialRequestEditor } from '../../../components/shared/SpecialRequestEditor';
 
-type CatalogCartEntry = {
-    m: number; c: number; isSpecial?: boolean; specialNote?: string;
+export type CatalogCartEntry = {
+    m: number; c: number; isSpecial?: boolean; specialNote?: string; specialRequestDetails?: SpecialRequestDetails;
     productCode?: string; productDimensions?: string; unitPriceCarton?: number;
     unitPriceMeter?: number; priceAdjustmentNote?: string; paintColor?: string;
     productSaleMode?: 'CARTON' | 'PIECE'; productMetersPerCarton?: number;
@@ -36,27 +36,15 @@ interface CatalogTabProps {
     onCancelEdit?: () => void;
 }
 
-interface SpecialItemEntry {
-    id: string;
-    note: string;
-    qty: string;
-}
-
 export const CatalogTab: React.FC<CatalogTabProps> = ({
     products, cart, setCart, activeCat, setActiveCat,
     searchTerm, setSearchTerm, user, maintenanceMode, maintenanceMessage,
     editingOrderId, onCancelEdit
 }) => {
-    const { error } = useToast();
     const [mainType, setMainType] = useState<'STYROFOAM' | 'ADHESIVE' | 'PAINT'>('STYROFOAM');
     const [isLoading, setIsLoading] = useState(true);
-    const [showSpecialModal, setShowSpecialModal] = useState(false);
+    const [specialEditor, setSpecialEditor] = useState<{ cartId?: number } | null>(null);
     const [sortMode, setSortMode] = useState<ProductSortMode>('ALPHA_ASC');
-
-    // Repeater state for multiple special requests
-    const [specialItems, setSpecialItems] = useState<SpecialItemEntry[]>([
-        { id: Math.random().toString(), note: '', qty: '0' }
-    ]);
 
     useEffect(() => {
         const typeCategories = db.categories.filter((c: any) => c.type === mainType);
@@ -123,70 +111,27 @@ export const CatalogTab: React.FC<CatalogTabProps> = ({
         return cats;
     }, []);
 
-    const addRepeaterRow = () => {
-        setSpecialItems(prev => [...prev, { id: Math.random().toString(), note: '', qty: '0' }]);
-    };
-
-    const removeRepeaterRow = (id: string) => {
-        if (specialItems.length > 1) {
-            setSpecialItems(prev => prev.filter(item => item.id !== id));
-        } else {
-            setSpecialItems([{ id: Math.random().toString(), note: '', qty: '0' }]);
-        }
-    };
-
-    const updateRepeaterItem = (id: string, field: 'note' | 'qty', value: string) => {
-        let cleanValue = value;
-
-        // Prevent leading zeros for quantity
-        if (field === 'qty') {
-            if (value === '') {
-                cleanValue = '';
-            } else {
-                // Convert to number and back to string to remove leading zeros (e.g. "05" -> 5 -> "5")
-                cleanValue = Number(value).toString();
-            }
-        }
-
-        setSpecialItems(prev => prev.map(item =>
-            item.id === id ? { ...item, [field]: cleanValue } : item
-        ));
-    };
-
-    const resetSpecialItems = () => {
-        setSpecialItems([{ id: Math.random().toString(), note: '', qty: '0' }]);
-    };
-
-    const handleAddSpecialToCart = () => {
-        // Validation: Check if any item has 0 quantity
-        const zeroQtyItem = specialItems.find(item => Number(item.qty) <= 0);
-        if (zeroQtyItem) {
-            error(t('batch4.txt_4vo7gb_7014'), t('batch4.txt_bbcwao_7014'));
-            return;
-        }
-
-        const validItems = specialItems.filter(item => item.note.trim() !== '');
-
-        if (validItems.length === 0) {
-            error(t('batch4.txt_t6uu7q_7014'), t('batch4.txt_3yk5vx_7014'));
-            return;
-        }
-
-        setCart(prev => {
-            const newCart = { ...prev };
-            validItems.forEach((item, idx) => {
-                const uniqueId = -(Date.now() + idx);
-                newCart[uniqueId] = {
+    const specialCartEntries = Object.entries<CatalogCartEntry>(cart).filter(([id, item]) => Number(id) < 0 || item.isSpecial);
+    const existingSpecial = specialEditor?.cartId === undefined ? undefined : cart[specialEditor.cartId];
+    const saveSpecialCartItems = (items: OrderItem[]) => {
+        setCart(current => {
+            const next = { ...current };
+            let nextId = Math.min(0, ...Object.keys(current).map(Number)) - 1;
+            for (const item of items) {
+                const key = specialEditor?.cartId ?? nextId--;
+                next[key] = {
+                    ...current[key],
                     m: 0,
-                    c: Number(item.qty),
+                    c: item.quantityCartons,
                     isSpecial: true,
-                    specialNote: item.note
+                    unitPriceCarton: item.unitPriceCarton,
+                    specialNote: item.specialRequestNote,
+                    specialRequestDetails: item.specialRequestDetails
                 };
-            });
-            return newCart;
+            }
+            return next;
         });
-
-        setShowSpecialModal(false);
+        setSpecialEditor(null);
     };
 
     const allowSpecial = user?.agentDetails?.permissions.allowSpecialRequests ?? false;
@@ -277,11 +222,31 @@ export const CatalogTab: React.FC<CatalogTabProps> = ({
                         )}
                     </div>
 
+                    {specialCartEntries.length > 0 && (
+                        <ul className="mb-5 divide-y divide-amber-100 rounded-2xl border border-amber-200 bg-amber-50">
+                            {specialCartEntries.map(([id, item]) => (
+                                <li key={id} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm text-amber-900">
+                                    <span className="min-w-0 flex-1 break-words font-bold">{item.specialRequestDetails?.title || (item.specialRequestDetails ? undefined : item.productCode) || t('batch3.txt_8m4b5f_5353')}</span>
+                                    <span>{item.c} {t(item.specialRequestDetails?.family === 'STYROFOAM' ? (item.specialRequestDetails.unit === 'METER' ? 'invoice.unit_meter' : 'invoice.unit_carton') : 'invoice.unit_custom')}</span>
+                                    {allowSpecial && ((item.unitPriceCarton ?? 0) > 0 && !item.specialRequestDetails
+                                        ? <span className="text-xs">{t('special_request.approved_unit')}</span>
+                                        : <button type="button" className="rounded-xl bg-white px-3 py-2 font-bold" onClick={() => setSpecialEditor({ cartId: Number(id) })}>{t('special_request.edit')}</button>)}
+                                    <button type="button" aria-label={t('special_request.remove')} className="rounded-xl p-2 text-red-600 hover:bg-red-50" onClick={() => setCart(current => {
+                                        const next = { ...current };
+                                        delete next[Number(id)];
+                                        return next;
+                                    })}><Trash2 size={16} /></button>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+
                     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 lg:gap-8 lg:pb-20">
                         {/* Special Order Card - Repeater Support */}
-                        {mainType === 'STYROFOAM' && !searchTerm && allowSpecial && (
-                            <div
-                                onClick={() => setShowSpecialModal(true)}
+                        {!searchTerm && allowSpecial && (
+                            <button
+                                type="button"
+                                onClick={() => setSpecialEditor({})}
                                 className={`group relative bg-gradient-to-br from-amber-50 to-white rounded-[2.5rem] p-6 border-2 border-dashed transition-all duration-500 flex flex-col cursor-pointer border-amber-200 hover:border-amber-400 hover:shadow-xl`}
                             >
                                 <div className="flex items-start gap-5 mb-6">
@@ -302,7 +267,7 @@ export const CatalogTab: React.FC<CatalogTabProps> = ({
                                         <Plus size={18} />
                                     </div>
                                 </div>
-                            </div>
+                            </button>
                         )}
 
                         {isLoading ? (
@@ -369,84 +334,20 @@ export const CatalogTab: React.FC<CatalogTabProps> = ({
                         })}
                     </div>
 
-                    {/* Special Order Modal (Repeater / Multi-item) */}
-                    {showSpecialModal && (
-                        <div className="fixed inset-0 bg-[#0e3c63]/60 backdrop-blur-sm z-[1000] flex items-center justify-center p-4 overflow-y-auto">
-                            <div className="bg-white rounded-[2.5rem] w-full max-w-2xl shadow-2xl overflow-hidden animate-fade-in border-t-[10px] border-amber-500 my-8">
-                                <div className="p-8 pb-4 text-center">
-                                    <div className="w-16 h-16 bg-amber-100 text-amber-600 rounded-2xl flex items-center justify-center mx-auto mb-4">
-                                        <Sparkles size={32} />
-                                    </div>
-                                    <h3 className="text-2xl font-black text-gray-800">{t('batch3.txt_3r5d2g_5353')}</h3>
-                                    <p className="text-sm text-gray-400 font-bold mt-1">{t('batch3.txt_0ew7t2_5353')}</p>
-                                </div>
-
-                                <div className="px-8 pb-4 space-y-6">
-                                    <div className="space-y-4 max-h-[50vh] overflow-y-auto custom-scrollbar p-2">
-                                        {specialItems.map((item, idx) => (
-                                            <div key={item.id} className="p-5 bg-gray-50 border-2 border-gray-100 rounded-3xl space-y-4 relative group/row animate-fade-in">
-                                                <div className="flex justify-between items-center mb-2">
-                                                    <Badge color="yellow" className="px-3">{t('batch3.txt_8m4b5f_5353')} #{idx + 1}</Badge>
-                                                    {specialItems.length > 1 && (
-                                                        <button
-                                                            onClick={() => removeRepeaterRow(item.id)}
-                                                            className="p-2 text-gray-300 hover:text-red-500 transition-colors"
-                                                        >
-                                                            <Trash2 size={18} />
-                                                        </button>
-                                                    )}
-                                                </div>
-                                                <div className="space-y-2">
-                                                    <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mr-1">{t('batch3.txt_tls28l_5353')}</label>
-                                                    <textarea
-                                                        className="w-full h-24 bg-white border-2 border-gray-100 rounded-2xl p-4 font-bold outline-none focus:border-amber-500 transition-all text-gray-700 text-sm"
-                                                        placeholder={t('batch3.txt_4lofps_5353')}
-                                                        value={item.note}
-                                                        onChange={e => updateRepeaterItem(item.id, 'note', e.target.value)}
-                                                    />
-                                                </div>
-                                                <div className="flex items-center gap-3">
-                                                    <div className="flex-1 space-y-2">
-                                                        <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mr-1">{t('batch3.txt_sqiklp_5353')}</label>
-                                                        <div className="flex items-center gap-3">
-                                                            <input
-                                                                type="number"
-                                                                min="0"
-                                                                className="flex-1 h-12 bg-white border-2 border-gray-100 rounded-xl px-4 font-black text-lg outline-none focus:border-amber-500"
-                                                                value={item.qty}
-                                                                onChange={e => updateRepeaterItem(item.id, 'qty', e.target.value)}
-                                                                placeholder="0"
-                                                            />
-                                                            <span className="text-[10px] font-bold text-gray-400">{t('batch3.txt_396lhx_5353')}</span>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-
-                                    <div className="flex items-center gap-3">
-                                        <button
-                                            onClick={addRepeaterRow}
-                                            className="flex-1 py-4 border-2 border-dashed border-amber-200 rounded-2xl text-amber-600 font-black text-sm flex items-center justify-center gap-2 hover:bg-amber-50 transition-all active:scale-[0.98]"
-                                        >
-                                            <Plus size={18} />{t('batch3.txt_zfpb5n_5353')}</button>
-                                        <button
-                                            onClick={resetSpecialItems}
-                                            className="px-4 py-4 border-2 border-gray-100 text-gray-400 rounded-2xl hover:text-red-500 hover:border-red-100 hover:bg-red-50 transition-all"
-                                            title={t('batch3.txt_0obfim_5353')}
-                                        >
-                                            <RotateCcw size={20} />
-                                        </button>
-                                    </div>
-
-                                    <div className="flex gap-3 pt-2">
-                                        <Button onClick={handleAddSpecialToCart} className="flex-1 bg-amber-500 hover:bg-amber-600 text-white h-16 rounded-2xl font-black shadow-lg">{t('batch3.txt_gltzzo_5353')}</Button>
-                                        <button onClick={() => { setShowSpecialModal(false); }} className="px-8 h-16 bg-gray-100 text-gray-500 rounded-2xl font-bold hover:bg-gray-200">{t('batch3.txt_fdhq8b_5353')}</button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
+                    {specialEditor && (
+                        <SpecialRequestEditor
+                            family={mainType}
+                            lockBillingUnit={(existingSpecial?.unitPriceCarton ?? 0) > 0}
+                            requireMeterCartons={db.vehicleConfig.orderConstraintMode === 'LOCKED'}
+                            item={existingSpecial && {
+                                quantityCartons: existingSpecial.c,
+                                unitPriceCarton: existingSpecial.unitPriceCarton ?? 0,
+                                specialRequestNote: existingSpecial.specialNote,
+                                specialRequestDetails: existingSpecial.specialRequestDetails
+                            }}
+                            onClose={() => setSpecialEditor(null)}
+                            onSave={saveSpecialCartItems}
+                        />
                     )}
                 </>
             )}

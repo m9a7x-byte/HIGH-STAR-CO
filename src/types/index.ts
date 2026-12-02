@@ -235,6 +235,10 @@ export interface Product {
   };
 }
 
+export type SpecialRequestDetails =
+  | { family: 'STYROFOAM'; title: string; unit: 'CARTON' | 'METER'; equivalent?: number }
+  | { family: 'ADHESIVE' | 'PAINT'; title?: never };
+
 export interface OrderItem {
   id: number | string;
   productId: number | string;
@@ -252,6 +256,7 @@ export interface OrderItem {
   totalPrice: number;
   isSpecialRequest?: boolean;
   specialRequestNote?: string;
+  specialRequestDetails?: SpecialRequestDetails;
   priceAdjustmentNote?: string;
 }
 

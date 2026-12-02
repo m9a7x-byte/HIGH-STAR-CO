@@ -3,6 +3,8 @@ import { User, Product, Order, AuditLog, VehicleConfig, UserRole, AgentType, Pay
 import { invokeAdminAction } from './edgeFunctions';
 import { STYROFOAM_CATEGORIES, ADHESIVE_CATEGORY } from './constants';
 import { supabase } from './supabase';
+import { normalizeSpecialRequestDetails } from './specialRequests';
+import type { SpecialRequestDetails } from '../types';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { getAdjustedProductPrices } from './pricing';
 import { calculateLineTotal, calculateOrderTotals } from './orderMoney';
@@ -786,7 +788,7 @@ class SupabaseService {
     });
   }
 
-  async createOrder(userId: string | number, items: { productId: string | number, qMeters: number, qCartons: number, paintColor?: string, isSpecial?: boolean, specialNote?: string }[], paidAmount: number, isManual: boolean = false, manualBy?: string, operatorId?: string | number,
+  async createOrder(userId: string | number, items: { productId: string | number, qMeters: number, qCartons: number, paintColor?: string, isSpecial?: boolean, specialNote?: string, specialRequestDetails?: SpecialRequestDetails }[], paidAmount: number, isManual: boolean = false, manualBy?: string, operatorId?: string | number,
     manualPricing?: { items: { unitPriceCarton: number; unitPriceMeter: number; priceAdjustmentNote?: string }[]; discountValue: number; discountType: 'FIXED' | 'PERCENT' }) {
     if (Number(paidAmount) !== 0) throw new Error('أنشئ الطلب أولاً ثم سجّل الدفعة من كشف الحساب');
     if (!items.length || items.some(item => ![item.qCartons, item.qMeters].every(value => Number.isFinite(Number(value)) && Number(value)>=0) || Number(item.qCartons)+Number(item.qMeters)<=0)) throw new Error('كمية مادة الطلب غير صحيحة');
@@ -806,18 +808,21 @@ class SupabaseService {
     const orderItems: OrderItem[] = items.map(item => {
       if (item.isSpecial || Number(item.productId) < 0) {
         hasSpecial = true;
+        // Special requests use qCartons for billable quantity in their selected unit.
+        const details = item.specialRequestDetails && normalizeSpecialRequestDetails(item.specialRequestDetails, item.qCartons);
         return {
           id: Math.random(), // Helper ID for JSON
           productId: -1,
           productCode: 'طلب خاص (إنتاج)',
           productDimensions: 'حسب الطلب',
           quantityCartons: item.qCartons,
-          quantityMeters: item.qMeters,
+          quantityMeters: details ? 0 : item.qMeters,
           unitPriceCarton: 0,
           unitPriceMeter: 0,
           totalPrice: 0,
           isSpecialRequest: true,
-          specialRequestNote: item.specialNote || 'بدون ملاحظات'
+          specialRequestNote: item.specialNote,
+          specialRequestDetails: details
         };
       }
 
@@ -970,7 +975,12 @@ class SupabaseService {
       const product = this.products.find(p => p.id == item.productId);
       if (!item.isSpecialRequest && product) validateProductQuantities(product, this.categories, Number(item.qCartons), Number(item.qMeters), item.productSaleMode);
 
-      const totalPrice = calculateLineTotal(Number(item.qCartons), Number(item.unitPriceCarton), Number(item.qMeters), Number(item.unitPriceMeter));
+      const details = item.isSpecialRequest && item.specialRequestDetails
+        ? normalizeSpecialRequestDetails(item.specialRequestDetails, Number(item.qCartons))
+        : undefined;
+      const quantityMeters = details ? 0 : Number(item.qMeters);
+
+      const totalPrice = calculateLineTotal(Number(item.qCartons), Number(item.unitPriceCarton), quantityMeters, Number(item.unitPriceMeter));
 
       if (!item.isSpecialRequest && product) {
         newVolume += isPieceProduct(product, item.productSaleMode) ? 0 : (Number(item.qCartons) * (product.volumePerCarton || 0));
@@ -987,12 +997,13 @@ class SupabaseService {
         paintColor: normalizePaintColor(item.paintColor),
         productDimensions: item.productDimensions || (item.isSpecialRequest ? 'أبعاد مخصصة' : product?.dimensions || '-'),
         quantityCartons: Number(item.qCartons),
-        quantityMeters: Number(item.qMeters),
+        quantityMeters,
         unitPriceCarton: Number(item.unitPriceCarton),
         unitPriceMeter: Number(item.unitPriceMeter),
         totalPrice: totalPrice,
         isSpecialRequest: item.isSpecialRequest,
         specialRequestNote: item.specialRequestNote,
+        specialRequestDetails: details,
         priceAdjustmentNote: item.priceAdjustmentNote
       };
     });
@@ -1089,16 +1100,17 @@ class SupabaseService {
     this.notify();
   }
 
-  async updateOrderByAgent(agentId: any, orderId: any, items: any[]) {
-    const existingOrder = this.orders.find(o => o.id == orderId);
-    if (!existingOrder) throw new Error('الطلب غير موجود');
+  async updateOrderByAgent(agentId: any, orderId: any, items: any[], expectedOrder?: Order) {
+    const existingOrder = expectedOrder ?? this.orders.find(o => o.id == orderId);
+    if (!existingOrder || String(existingOrder.id) !== String(orderId)) throw new Error('الطلب غير موجود');
     if (String(existingOrder.agentId) !== String(agentId)) throw new Error('لا تملك صلاحية تعديل هذا الطلب');
     if (!existingOrder.agentEditUnlocked) throw new Error('تعديل هذا الطلب غير مفتوح من الإدارة');
     if (!this.isOrderBeforeProduction(existingOrder)) throw new Error('لا يمكن تعديل الطلب بعد ترحيله لخط الإنتاج');
 
     await this.updateOrder(agentId, orderId, items, 0, existingOrder.discountValue || 0, existingOrder.discountType || 'FIXED', {
       recordPaymentTransaction: false,
-      agentEditUnlocked: false
+      agentEditUnlocked: false,
+      expectedOrder: existingOrder
     });
 
     this.orders = this.orders.map(o => o.id == orderId ? { ...o, agentEditUnlocked: false } : o);

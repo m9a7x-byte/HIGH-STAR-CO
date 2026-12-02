@@ -1,0 +1,166 @@
+import { useState, type FormEvent } from 'react';
+import { Plus, Trash2, X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import type { OrderItem, SpecialRequestDetails } from '../../types';
+import type { ProductFamily } from '../../lib/productFamilies';
+import { calculateLineTotal } from '../../lib/orderMoney';
+import { normalizeSpecialRequestDetails } from '../../lib/specialRequests';
+import { Button } from '../ui';
+
+interface Draft {
+    id: string;
+    family: ProductFamily;
+    unit: 'CARTON' | 'METER';
+    title: string;
+    note: string;
+    quantity: string;
+    equivalent: string;
+    price: string;
+}
+
+export type EditableSpecialRequest = Pick<OrderItem, 'quantityCartons' | 'unitPriceCarton' | 'specialRequestNote' | 'specialRequestDetails'>;
+
+const makeDraft = (family: ProductFamily, item?: EditableSpecialRequest): Draft => {
+    const details = item?.specialRequestDetails;
+    return {
+        id: Math.random().toString(),
+        family: details?.family ?? family,
+        unit: details?.family === 'STYROFOAM' ? details.unit : 'CARTON',
+        title: details?.title ?? '',
+        note: item?.specialRequestNote ?? '',
+        quantity: item ? String(item.quantityCartons) : '',
+        equivalent: details?.family === 'STYROFOAM' ? String(details.equivalent ?? '') : '',
+        price: String(item?.unitPriceCarton ?? 0)
+    };
+};
+
+const fieldClass = 'w-full rounded-xl border-2 border-gray-200 bg-white px-3 py-2 text-sm font-bold text-gray-800 outline-none focus:border-amber-500';
+
+export const SpecialRequestEditor = ({ family, item, allowPrice = false, lockBillingUnit = false, requireMeterCartons = false, onClose, onSave }: {
+    family: ProductFamily;
+    item?: EditableSpecialRequest;
+    allowPrice?: boolean;
+    lockBillingUnit?: boolean;
+    requireMeterCartons?: boolean;
+    onClose: () => void;
+    onSave: (items: OrderItem[]) => void;
+}) => {
+    const { t } = useTranslation();
+    const [rows, setRows] = useState(() => [makeDraft(family, item)]);
+    const [error, setError] = useState('');
+    const update = (id: string, fields: Partial<Draft>) => {
+        setError('');
+        setRows(current => current.map(row => row.id === id ? { ...row, ...fields } : row));
+    };
+
+    const submit = (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        event.stopPropagation();
+        try {
+            const items = rows.map(row => {
+                const quantity = Number(row.quantity);
+                const price = Number(row.price);
+                const note = row.note.trim();
+                if (!Number.isFinite(price) || price < 0 || !Number.isFinite(quantity * price)) throw new Error();
+                const details: SpecialRequestDetails = row.family === 'STYROFOAM'
+                    ? { family: row.family, title: row.title, unit: row.unit, equivalent: row.equivalent === '' ? undefined : Number(row.equivalent) }
+                    : { family: row.family };
+
+                return {
+                    id: row.id,
+                    productId: -1,
+                    productCode: 'طلب خاص',
+                    productDimensions: 'أبعاد مخصصة',
+                    quantityCartons: quantity,
+                    quantityMeters: 0,
+                    unitPriceCarton: price,
+                    unitPriceMeter: 0,
+                    totalPrice: calculateLineTotal(quantity, price),
+                    isSpecialRequest: true,
+                    specialRequestNote: note || undefined,
+                    specialRequestDetails: normalizeSpecialRequestDetails(details, quantity)
+                };
+            });
+            onSave(items);
+        } catch {
+            setError(t('special_request.invalid_values'));
+        }
+    };
+
+    return (
+        <div className="fixed inset-0 z-[1100] flex items-center justify-center bg-[#0e3c63]/60 p-3 backdrop-blur-sm">
+            <form role="dialog" aria-modal="true" aria-labelledby="special-request-heading" onSubmit={submit} onKeyDown={event => {
+                if (event.key === 'Escape') {
+                    event.stopPropagation();
+                    onClose();
+                }
+            }} className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border-t-8 border-amber-500 bg-white shadow-2xl">
+                <header className="flex items-center justify-between gap-3 p-4 sm:px-6">
+                    <h3 id="special-request-heading" className="text-xl font-black text-gray-800">{t(item ? 'special_request.edit' : 'special_request.add')}</h3>
+                    <button type="button" onClick={onClose} aria-label={t('special_request.cancel')} className="rounded-xl p-2 text-gray-500 hover:bg-gray-100"><X size={20} /></button>
+                </header>
+                <div className="space-y-3 overflow-y-auto px-4 pb-4 sm:px-6">
+                    {lockBillingUnit && <p className="text-sm font-bold text-amber-800">{t('special_request.approved_unit')}</p>}
+                    {rows.map(row => (
+                        <div key={row.id} className="space-y-3 rounded-2xl border border-gray-200 bg-slate-50 p-3 sm:p-4">
+                            <div className="flex items-end gap-3">
+                                <label className="flex-1 text-xs font-bold text-gray-700">
+                                    {t('special_request.family')}
+                                    <select aria-label={t('special_request.family')} disabled={lockBillingUnit} className={fieldClass} value={row.family} onChange={event => update(row.id, { family: event.target.value as ProductFamily, equivalent: '', price: '0' })}>
+                                        <option value="STYROFOAM">{t('special_request.foam')}</option>
+                                        <option value="ADHESIVE">{t('special_request.adhesive')}</option>
+                                        <option value="PAINT">{t('special_request.paint')}</option>
+                                    </select>
+                                </label>
+                                {rows.length > 1 && <button type="button" aria-label={t('special_request.remove')} onClick={() => setRows(current => current.filter(item => item.id !== row.id))} className="rounded-xl p-2 text-red-600 hover:bg-red-50"><Trash2 size={18} /></button>}
+                            </div>
+                            {row.family === 'STYROFOAM' && (
+                                <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
+                                    <label className="text-xs font-bold text-gray-700">
+                                        {t('special_request.title')}
+                                        <input className={fieldClass} maxLength={120} required value={row.title} onChange={event => update(row.id, { title: event.target.value })} />
+                                    </label>
+                                    <label className="text-xs font-bold text-gray-700">
+                                        {t('special_request.unit')}
+                                        <select aria-label={t('special_request.unit')} disabled={lockBillingUnit} className={fieldClass} value={row.unit} onChange={event => update(row.id, { unit: event.target.value === 'METER' ? 'METER' : 'CARTON', equivalent: '', price: '0' })}>
+                                            <option value="CARTON">{t('invoice.unit_carton')}</option>
+                                            <option value="METER">{t('invoice.unit_meter')}</option>
+                                        </select>
+                                    </label>
+                                </div>
+                            )}
+                            <label className="block text-xs font-bold text-gray-700">
+                                {t('special_request.note')}
+                                <textarea className={fieldClass} rows={2} value={row.note} onChange={event => update(row.id, { note: event.target.value })} />
+                            </label>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <label className="text-xs font-bold text-gray-700">
+                                    {t(row.family !== 'STYROFOAM' ? 'special_request.quantity' : row.unit === 'CARTON' ? 'special_request.carton_quantity' : 'special_request.meter_quantity')}
+                                    <input className={fieldClass} type="number" min="0" step="any" required value={row.quantity} onChange={event => update(row.id, { quantity: event.target.value })} />
+                                </label>
+                                {row.family === 'STYROFOAM' && (
+                                    <label className="text-xs font-bold text-gray-700">
+                                        {t(row.unit === 'CARTON' ? 'special_request.meters_per_carton' : requireMeterCartons ? 'special_request.required_cartons' : 'special_request.equivalent_cartons')}
+                                        <input className={fieldClass} type="number" min="0" step="any" required={row.unit === 'METER' && requireMeterCartons} value={row.equivalent} onChange={event => update(row.id, { equivalent: event.target.value })} />
+                                    </label>
+                                )}
+                                {allowPrice && (
+                                    <label className="text-xs font-bold text-gray-700">
+                                        {t(row.family !== 'STYROFOAM' ? 'special_request.unit_price' : row.unit === 'CARTON' ? 'special_request.carton_price' : 'special_request.meter_price')}
+                                        <input className={fieldClass} type="number" min="0" step="any" value={row.price} onChange={event => update(row.id, { price: event.target.value })} />
+                                    </label>
+                                )}
+                            </div>
+                        </div>
+                    ))}
+                    {error && <p role="alert" className="text-sm font-bold text-red-700">{error}</p>}
+                </div>
+                <footer className="flex flex-wrap justify-end gap-2 border-t border-gray-100 p-4 sm:px-6">
+                    {!item && <button type="button" onClick={() => setRows(current => [...current, makeDraft(family)])} className="me-auto inline-flex items-center gap-1 rounded-xl px-2 font-bold text-amber-700 hover:bg-amber-50"><Plus size={16} /> {t('special_request.add_row')}</button>}
+                    <button type="button" onClick={onClose} className="rounded-xl px-3 font-bold text-gray-600 hover:bg-gray-100">{t('special_request.cancel')}</button>
+                    <Button type="submit" className="bg-amber-500 text-white hover:bg-amber-600">{t('special_request.save')}</Button>
+                </footer>
+            </form>
+        </div>
+    );
+};
