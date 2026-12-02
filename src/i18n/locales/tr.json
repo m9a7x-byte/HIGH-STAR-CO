@@ -14,8 +14,9 @@
         "meter_quantity": "Metre miktarı",
         "meters_per_carton": "Karton başına metre (isteğe bağlı)",
         "approved_unit": "Onaylı birimi veya fiyatı yönetim panelinden değiştirin.",
-        "required_cartons": "Araç kapasitesini hesaplamak için eşdeğer karton adedini girin",
-        "equivalent_cartons": "Eşdeğer karton (isteğe bağlı)",
+        "required_meters_per_carton": "Araç kapasitesini hesaplamak için karton başına metre gereklidir",
+        "total_cartons": "Toplam {{quantity}} karton",
+        "total_meters": "Toplam {{quantity}} metre",
         "unit_price": "Birim fiyatı ($)",
         "carton_price": "Karton fiyatı ($)",
         "meter_price": "Metre fiyatı ($)",
@@ -3726,6 +3727,8 @@
                        "show":  "Göster"
                    },
     "invoice":  {
+        "shipping_estimate": "Tahmini araç sayısı",
+        "shipping_partial": "Tahmin karton bazında hesaplanabilen ürünleri kapsar. Bazı kalemler için ayrı taşıma hesabı gerekir.",
                     "preview_title":  "Fatura Önizleme",
                     "preview_subtitle":  "Sipariş Detayları Önizlemesi",
                     "agent_name":  "Ofis / Acente Adı:",

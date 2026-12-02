@@ -2,12 +2,13 @@ import { getProductUnit, isUnitPricedProduct } from '../../lib/productFamilies';
 import { useTranslation } from 'react-i18next';
 
 import React, { useState, useEffect } from 'react';
-import { Package, X, Printer, Sparkles, MessageSquare } from 'lucide-react';
+import { Package, X, Printer, Sparkles, MessageSquare, Truck } from 'lucide-react';
 import { Button } from '../ui';
 import { Order } from '../../types';
 import { db } from '../../lib/db';
 import { sortOrderItemsByProductCode } from '../../lib/orderItems';
 import { getSpecialRequestMeasurements, getSpecialRequestTitle, getSpecialRequestUnit } from '../../lib/specialRequests';
+import { getRequiredVehicles, getShippingLoad, getVehicleOptions } from '../../lib/shipping';
 import { createPortal, flushSync } from 'react-dom';
 
 interface InvoiceModalProps {
@@ -51,10 +52,11 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
 
     const quantityLocale = i18n.resolvedLanguage === 'tkm' ? 'tk' : i18n.resolvedLanguage;
     const quantityFormat = new Intl.NumberFormat(quantityLocale, { maximumFractionDigits: 6 });
-    const renderLineQuantity = (value: number) => (
+    const printConversionFormat = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 6 });
+    const renderLineQuantity = (value: number, isConversion = false) => (
         <>
             <bdi className="tabular-nums print:hidden">{quantityFormat.format(value)}</bdi>
-            <span className="hidden print:inline">{value}</span>
+            <span className="hidden print:inline">{isConversion ? printConversionFormat.format(value) : value}</span>
         </>
     );
     const productsById = new Map(db.products.map(product => [String(product.id), product]));
@@ -74,12 +76,28 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
     const unitTotals: Record<keyof typeof quantityUnitKeys, number> = { كارتون: 0, قطعة: 0, كيس: 0, سطلة: 0, وحدة: 0, متر: 0 };
     let cartonMetersTotal = 0;
     let looseMetersTotal = 0;
+    let shippingCartons = 0;
+    let shippingBags = 0;
+    let hasUnmeasuredLoad = false;
     for (const line of invoiceLines) {
         unitTotals[line.unit] += line.quantity;
         cartonMetersTotal += line.cartonMeters;
         looseMetersTotal += line.looseMeters;
+
+        if (line.unit === 'كارتون') {
+            shippingCartons += line.quantity;
+            if (line.looseMeters > 0 && line.metersPerCarton > 0) shippingCartons += line.looseMeters / line.metersPerCarton;
+            else if (line.looseMeters > 0) hasUnmeasuredLoad = true;
+        } else if (line.unit === 'متر' && line.equivalentCartons !== undefined) {
+            shippingCartons += line.equivalentCartons;
+        } else if (line.unit === 'كيس' || (line.item.isSpecialRequest && line.item.specialRequestDetails?.family === 'ADHESIVE')) {
+            shippingBags += line.quantity;
+        } else if (line.quantity > 0) {
+            hasUnmeasuredLoad = true;
+        }
     }
     const quantityUnits = (Object.keys(quantityUnitKeys) as Array<keyof typeof quantityUnitKeys>).filter(unit => unitTotals[unit] > 0);
+    const shippingLoad = getShippingLoad(shippingCartons, shippingBags);
 
     return createPortal(
         <>
@@ -318,6 +336,22 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                             </div>
                         </dl>
 
+                        <section aria-label={t('invoice.shipping_estimate')} className="mb-4 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-[#0e3c63] print:hidden sm:p-4">
+                            <h3 className="mb-2 flex items-center gap-2 text-sm font-black"><Truck size={17} /> {t('invoice.shipping_estimate')}</h3>
+                            <dl className="grid grid-cols-3 gap-2 text-center">
+                                {getVehicleOptions(systemConfigs).map(vehicle => {
+                                    const count = getRequiredVehicles(shippingLoad, vehicle.capacity);
+                                    return (
+                                        <div key={vehicle.id} className="min-w-0 rounded-xl border border-slate-200 bg-white p-2">
+                                            <dt className="text-xs font-bold">{t(vehicle.label)}</dt>
+                                            <dd className="mt-1 text-lg font-black tabular-nums"><bdi>{count === null || (count === 0 && hasUnmeasuredLoad) ? '—' : quantityFormat.format(count)}</bdi></dd>
+                                        </div>
+                                    );
+                                })}
+                            </dl>
+                            {hasUnmeasuredLoad && <p className="mt-2 text-xs font-medium text-slate-600">{t('invoice.shipping_partial')}</p>}
+                        </section>
+
                         <div role="region" aria-label={t('invoice.invoice_title')} tabIndex={0} className="invoice-table-wrapper border border-gray-200 print:border-black rounded-2xl print:rounded-none overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0e3c63] mb-6">
                             <table className="invoice-table w-full min-w-[44rem] print:min-w-0 text-start border-collapse">
                                 <thead className="bg-gray-50 print:bg-gray-100 border-b print:border-black">
@@ -363,17 +397,17 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                                         {isUnitPriced && <span className="hidden text-[10px] opacity-50 print:inline">{unit}</span>}
                                                     </span>
                                                     {equivalentCartons !== undefined && (
-                                                        <span className="block whitespace-nowrap text-[10px] text-slate-600">{renderLineQuantity(equivalentCartons)} {t('invoice.unit_carton')}</span>
+                                                        <span className="block whitespace-nowrap text-[10px] text-slate-600">{renderLineQuantity(equivalentCartons, true)} {t('invoice.unit_carton')}</span>
                                                     )}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-mono">
                                                     {looseMeters > 0 ? renderLineQuantity(looseMeters) : '-'}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-mono">
-                                                    {isUnitPriced && metersPerCarton <= 0 ? '-' : renderLineQuantity(metersPerCarton)}
+                                                    {isUnitPriced && metersPerCarton <= 0 ? '-' : renderLineQuantity(metersPerCarton, item.isSpecialRequest)}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-bold">
-                                                    {isUnitPriced && cartonMeters + looseMeters <= 0 ? '-' : renderLineQuantity(cartonMeters + looseMeters)}
+                                                    {isUnitPriced && cartonMeters + looseMeters <= 0 ? '-' : renderLineQuantity(cartonMeters + looseMeters, item.isSpecialRequest)}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-mono price-col">
                                                     {isUnitPriced ? (

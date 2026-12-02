@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import type { OrderItem, SpecialRequestDetails } from '../../types';
 import type { ProductFamily } from '../../lib/productFamilies';
 import { calculateLineTotal } from '../../lib/orderMoney';
-import { normalizeSpecialRequestDetails } from '../../lib/specialRequests';
+import { getSpecialRequestMeasurements, normalizeSpecialRequestDetails } from '../../lib/specialRequests';
 import { Button } from '../ui';
 
 interface Draft {
@@ -14,7 +14,7 @@ interface Draft {
     title: string;
     note: string;
     quantity: string;
-    equivalent: string;
+    metersPerCarton: string;
     price: string;
 }
 
@@ -22,6 +22,7 @@ export type EditableSpecialRequest = Pick<OrderItem, 'quantityCartons' | 'unitPr
 
 const makeDraft = (family: ProductFamily, item?: EditableSpecialRequest): Draft => {
     const details = item?.specialRequestDetails;
+    const { metersPerCarton } = getSpecialRequestMeasurements(details, item?.quantityCartons ?? 0);
     return {
         id: Math.random().toString(),
         family: details?.family ?? family,
@@ -29,7 +30,7 @@ const makeDraft = (family: ProductFamily, item?: EditableSpecialRequest): Draft 
         title: details?.title ?? '',
         note: item?.specialRequestNote ?? '',
         quantity: item ? String(item.quantityCartons) : '',
-        equivalent: details?.family === 'STYROFOAM' ? String(details.equivalent ?? '') : '',
+        metersPerCarton: metersPerCarton > 0 ? String(metersPerCarton) : '',
         price: String(item?.unitPriceCarton ?? 0)
     };
 };
@@ -45,12 +46,27 @@ export const SpecialRequestEditor = ({ family, item, allowPrice = false, lockBil
     onClose: () => void;
     onSave: (items: OrderItem[]) => void;
 }) => {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
+    const quantityFormat = new Intl.NumberFormat(i18n.resolvedLanguage === 'tkm' ? 'tk' : i18n.resolvedLanguage, { maximumFractionDigits: 6 });
     const [rows, setRows] = useState(() => [makeDraft(family, item)]);
     const [error, setError] = useState('');
     const update = (id: string, fields: Partial<Draft>) => {
         setError('');
         setRows(current => current.map(row => row.id === id ? { ...row, ...fields } : row));
+    };
+
+    const convertedQuantity = (row: Draft) => {
+        const quantity = Number(row.quantity);
+        const metersPerCarton = Number(row.metersPerCarton);
+        if (!(quantity > 0 && metersPerCarton > 0)) return null;
+        const { cartonMeters, equivalentCartons } = getSpecialRequestMeasurements({
+            family: 'STYROFOAM', title: row.title, unit: row.unit, metersPerCarton
+        }, quantity);
+        const total = row.unit === 'METER' ? equivalentCartons ?? 0 : cartonMeters;
+        if (!Number.isFinite(total) || total <= 0) return null;
+        return t(row.unit === 'METER' ? 'special_request.total_cartons' : 'special_request.total_meters', {
+            quantity: quantityFormat.format(total)
+        });
     };
 
     const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -63,7 +79,7 @@ export const SpecialRequestEditor = ({ family, item, allowPrice = false, lockBil
                 const note = row.note.trim();
                 if (!Number.isFinite(price) || price < 0 || !Number.isFinite(quantity * price)) throw new Error();
                 const details: SpecialRequestDetails = row.family === 'STYROFOAM'
-                    ? { family: row.family, title: row.title, unit: row.unit, equivalent: row.equivalent === '' ? undefined : Number(row.equivalent) }
+                    ? { family: row.family, title: row.title, unit: row.unit, metersPerCarton: row.metersPerCarton === '' ? undefined : Number(row.metersPerCarton) }
                     : { family: row.family };
 
                 return {
@@ -106,7 +122,7 @@ export const SpecialRequestEditor = ({ family, item, allowPrice = false, lockBil
                             <div className="flex items-end gap-3">
                                 <label className="flex-1 text-xs font-bold text-gray-700">
                                     {t('special_request.family')}
-                                    <select aria-label={t('special_request.family')} disabled={lockBillingUnit} className={fieldClass} value={row.family} onChange={event => update(row.id, { family: event.target.value as ProductFamily, equivalent: '', price: '0' })}>
+                                    <select aria-label={t('special_request.family')} disabled={lockBillingUnit} className={fieldClass} value={row.family} onChange={event => update(row.id, { family: event.target.value as ProductFamily, metersPerCarton: '', price: '0' })}>
                                         <option value="STYROFOAM">{t('special_request.foam')}</option>
                                         <option value="ADHESIVE">{t('special_request.adhesive')}</option>
                                         <option value="PAINT">{t('special_request.paint')}</option>
@@ -122,7 +138,7 @@ export const SpecialRequestEditor = ({ family, item, allowPrice = false, lockBil
                                     </label>
                                     <label className="text-xs font-bold text-gray-700">
                                         {t('special_request.unit')}
-                                        <select aria-label={t('special_request.unit')} disabled={lockBillingUnit} className={fieldClass} value={row.unit} onChange={event => update(row.id, { unit: event.target.value === 'METER' ? 'METER' : 'CARTON', equivalent: '', price: '0' })}>
+                                        <select aria-label={t('special_request.unit')} disabled={lockBillingUnit} className={fieldClass} value={row.unit} onChange={event => update(row.id, { unit: event.target.value === 'METER' ? 'METER' : 'CARTON', price: '0' })}>
                                             <option value="CARTON">{t('invoice.unit_carton')}</option>
                                             <option value="METER">{t('invoice.unit_meter')}</option>
                                         </select>
@@ -139,10 +155,13 @@ export const SpecialRequestEditor = ({ family, item, allowPrice = false, lockBil
                                     <input className={fieldClass} type="number" min="0" step="any" required value={row.quantity} onChange={event => update(row.id, { quantity: event.target.value })} />
                                 </label>
                                 {row.family === 'STYROFOAM' && (
-                                    <label className="text-xs font-bold text-gray-700">
-                                        {t(row.unit === 'CARTON' ? 'special_request.meters_per_carton' : requireMeterCartons ? 'special_request.required_cartons' : 'special_request.equivalent_cartons')}
-                                        <input className={fieldClass} type="number" min="0" step="any" required={row.unit === 'METER' && requireMeterCartons} value={row.equivalent} onChange={event => update(row.id, { equivalent: event.target.value })} />
-                                    </label>
+                                    <div>
+                                        <label className="text-xs font-bold text-gray-700">
+                                            {t(row.unit === 'METER' && requireMeterCartons ? 'special_request.required_meters_per_carton' : 'special_request.meters_per_carton')}
+                                            <input className={fieldClass} type="number" min="0" step="any" required={row.unit === 'METER' && requireMeterCartons} value={row.metersPerCarton} onChange={event => update(row.id, { metersPerCarton: event.target.value })} />
+                                        </label>
+                                        <output className="mt-1 block text-sm font-bold text-[#0e3c63]">{convertedQuantity(row)}</output>
+                                    </div>
                                 )}
                                 {allowPrice && (
                                     <label className="text-xs font-bold text-gray-700">

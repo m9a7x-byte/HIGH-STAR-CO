@@ -1,4 +1,5 @@
 import type { Category, Product, ProductSaleMode, SpecialRequestDetails } from '../types';
+import { getSpecialRequestMeasurements } from './specialRequests.ts';
 
 export type ProductFamily = 'STYROFOAM' | 'ADHESIVE' | 'PAINT';
 export const PAINT_CATEGORY = 'paints';
@@ -35,7 +36,9 @@ export const getCatalogCartCounts = (cart: Record<string, { c?: number; m?: numb
             const details = quantity.specialRequestDetails;
             if (details?.family === 'ADHESIVE') counts.totalBags += quantity.c || 0;
             else if (details?.family === 'PAINT') counts.totalBuckets += quantity.c || 0;
-            else if (details?.family === 'STYROFOAM' && details.unit === 'METER') counts.totalCartons += details.equivalent ?? 0;
+            else if (details?.family === 'STYROFOAM' && details.unit === 'METER') {
+                counts.totalCartons += getSpecialRequestMeasurements(details, quantity.c ?? 0).equivalentCartons ?? 0;
+            }
             else counts.totalCartons += quantity.c || 0;
             continue;
         }

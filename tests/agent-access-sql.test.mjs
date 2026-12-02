@@ -66,7 +66,7 @@ test('agents cannot create money, forge paid invoices or send broadcasts; valid 
     await db.exec('SET ROLE authenticated');
     const newSpecial = {
       ...pricedSpecial, id: 'new', productCode: 'طلب خاص 52317e31-1894-4b21-bca3-d413cc2388d1',
-      specialRequestDetails: { family: 'STYROFOAM', title: 'Foam strip', unit: 'METER', equivalent: 2 },
+      specialRequestDetails: { family: 'STYROFOAM', title: 'Foam strip', unit: 'METER', metersPerCarton: 12.5 },
       specialRequestNote: 'Preview only',
       quantityCartons: 25, unitPriceCarton: 0, totalPrice: 0
     };

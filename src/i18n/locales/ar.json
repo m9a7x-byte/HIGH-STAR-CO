@@ -12,10 +12,11 @@
         "quantity": "الكمية",
         "carton_quantity": "عدد الكراتين",
         "meter_quantity": "عدد الأمتار",
-        "meters_per_carton": "متر لكل كارتون (اختياري)",
+        "meters_per_carton": "عدد الأمتار بالكارتون الواحد (اختياري)",
         "approved_unit": "الوحدة والسعر المعتمدان يتغيران من لوحة الإدارة.",
-        "required_cartons": "أدخل عدد الكارتونات المكافئة لحساب سعة التحميل",
-        "equivalent_cartons": "الكارتونات المكافئة (اختياري)",
+        "required_meters_per_carton": "عدد الأمتار بالكارتون الواحد مطلوب لحساب سعة التحميل",
+        "total_cartons": "المجموع {{quantity}} كارتون",
+        "total_meters": "المجموع {{quantity}} متر",
         "unit_price": "سعر الوحدة ($)",
         "carton_price": "سعر الكارتون ($)",
         "meter_price": "سعر المتر ($)",
@@ -3725,6 +3726,8 @@
                        "show":  "عرض"
                    },
     "invoice":  {
+        "shipping_estimate": "تقدير سيارات النقل",
+        "shipping_partial": "التقدير للمواد اللي تنحسب سعتها بالكارتون. توجد بنود تحتاج حساب شحن منفصل.",
                     "preview_title":  "معاينة الفاتورة",
                     "preview_subtitle":  "معاينة تفاصيل الطلب",
                     "agent_name":  "اسم المكتب او الوكيل:",

@@ -37,6 +37,7 @@ const allPermissions = ['VIEW_PRODUCTION','EDIT_PRODUCTION','VIEW_ORDERS','ADD_O
 for (const area of ['INV','EXP','SUP','LOG']) for (const action of ['VIEW','ADD','EDIT','DELETE','LOCK']) allPermissions.push(`${action}_FACTORY_${area}`);
 const admin = { id: 'fixture-admin', fullName: 'مدير اختبار', email: 'admin@example.invalid', role: 'SUPER_ADMIN', status: 'active', permissions: allPermissions, phone: '07700000000', province: 'بغداد', address: 'عنوان اختبار', presence: { isOnline: true, lastSeen: now } };
 const agent = { ...admin, id: 'fixture-agent', fullName: 'وكيل اختبار', email: 'agent@example.invalid', role: 'AGENT', agentDetails: { type: 'عادي', currentBalance: -5176.96, isFrozen: false, permissions: { canShowFinance: true, showFinance: true, canSeePrices: true, showPrices: true, canOrder: true, canShowQueue: true, showProductionQueue: true, canShowHistory: true } } };
+if (new URLSearchParams(location.search).has('specialRequests')) agent.agentDetails.permissions.allowSpecialRequests = true;
 if (mobilePreview) {
   agent.fullName = 'كركوك تجريبي';
   agent.province = 'كركوك';
@@ -53,6 +54,16 @@ if (mobilePreview) {
 }
 const item = { id: 1, productId: 1, productCode: 'TEST-1', productName: 'منتج اختبار', productDimensions: '10x10', productSaleMode: 'CARTON', productMetersPerCarton: 10, quantityCartons: 5, quantityMeters: 0, unitPriceCarton: 20, unitPriceMeter: 2, totalPrice: 100 };
 db.orders = ['PENDING_TRANSFER','WAITING','IN_PROGRESS','COMPLETED','PENDING_PAYMENT'].map((productionStatus, i) => ({ id: 34 + i, agentId: agent.id, agentName: agent.fullName, agentProvince: 'بغداد', totalAmount: i === 3 ? 11376.96 : 100, subTotalAmount: i === 3 ? 11376.96 : 100, paidAmount: 0, discountValue: 0, discountType: 'FIXED', productionStatus, paymentStatus: 'PENDING', items: [{ ...item }], paymentHistory: [], totalVolume: 0.5, createdAt: now, agentEditUnlocked: true, estimatedDays: 2, movedToProductionAt: now, hasSpecialRequest: false }));
+if (new URLSearchParams(location.search).has('shippingPreview')) {
+  db.orders[0].items = [
+    { ...item, quantityCartons: 55 },
+    { ...item, id: 2, productId: -1, productCode: 'طلب خاص', isSpecialRequest: true, quantityCartons: 5400,
+      specialRequestDetails: { family: 'STYROFOAM', title: 'فلين بالمتر', unit: 'METER', metersPerCarton: 10 } },
+    { ...item, id: 3, productId: 3, productCode: 'TEST-3', quantityCartons: 80 },
+    { ...item, id: 4, productId: -1, productCode: 'طلب خاص', isSpecialRequest: true, quantityCartons: 100,
+      specialRequestDetails: { family: 'STYROFOAM', title: 'فلين بدون تحويل', unit: 'METER' } }
+  ];
+}
 if (new URLSearchParams(location.search).has('noPersonalOrders')) db.orders = [];
 db.walletTransactions = [
   { id: 79, agentId: agent.id, amount: 6200, type: 'DEPOSIT', description: 'تسديد موحد $6,200', createdAt: now },

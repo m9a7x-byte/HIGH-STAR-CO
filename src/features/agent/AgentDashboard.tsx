@@ -1,5 +1,7 @@
 import { calculateLineTotal, calculateOrderTotals } from '../../lib/orderMoney';
 import { getCatalogCartCounts, getProductUnit, snapshotProductUnits } from '../../lib/productFamilies';
+import { getSpecialRequestMeasurements } from '../../lib/specialRequests';
+import { isShippingLoadOverCapacity } from '../../lib/shipping';
 
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { MobileBottomNavigation, AgentNavItem } from './components/MobileBottomNavigation';
@@ -289,8 +291,9 @@ export const AgentDashboard = () => {
     };
 
     const requiresCartonEquivalent = db.vehicleConfig.orderConstraintMode === 'LOCKED' &&
-        Object.values<AgentCartEntry>(cart).some(({ specialRequestDetails: details }) =>
-            details?.family === 'STYROFOAM' && details.unit === 'METER' && details.equivalent === undefined
+        Object.values<AgentCartEntry>(cart).some(({ specialRequestDetails: details, c }) =>
+            details?.family === 'STYROFOAM' && details.unit === 'METER' &&
+            !getSpecialRequestMeasurements(details, c).equivalentCartons
         );
 
     const handleOrderSubmit = async () => {
@@ -301,7 +304,7 @@ export const AgentDashboard = () => {
         }
 
         if (requiresCartonEquivalent) {
-            toast.error(t('special_request.required_cartons'));
+            toast.error(t('special_request.required_meters_per_carton'));
             return;
         }
 
@@ -474,7 +477,7 @@ export const AgentDashboard = () => {
                             const trailerCap = Number(db.vehicleConfig.trailerCapacity) || 240;
                             const currentTargetCap = targetVehicle === 'KIA' ? kiaCap : targetVehicle === 'CANTER' ? canterCap : trailerCap;
                             const maxAllowedCartons = currentTargetCap * limitMultiplier;
-                            const isOverLimit = db.vehicleConfig.orderConstraintMode === 'LOCKED' && cartStats.totalCartons > maxAllowedCartons;
+                            const isOverLimit = db.vehicleConfig.orderConstraintMode === 'LOCKED' && isShippingLoadOverCapacity(cartStats.totalCartons, maxAllowedCartons);
 
                             return (
                                 <>
@@ -496,7 +499,7 @@ export const AgentDashboard = () => {
                                         </div>
                                     )}
 
-                                    {requiresCartonEquivalent && <p role="alert" className="mt-3 text-sm font-bold text-red-700">{t('special_request.required_cartons')}</p>}
+                                    {requiresCartonEquivalent && <p role="alert" className="mt-3 text-sm font-bold text-red-700">{t('special_request.required_meters_per_carton')}</p>}
                                     <Button 
                                         onClick={handleOrderSubmit} 
                                         disabled={isOrderSubmitting || cartItemCount === 0 || maintenanceMode || isOverLimit || requiresCartonEquivalent}

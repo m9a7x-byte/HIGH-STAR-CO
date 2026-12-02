@@ -14,8 +14,9 @@
         "meter_quantity": "Meter quantity",
         "meters_per_carton": "Meters per carton (optional)",
         "approved_unit": "Change the approved unit or price in the admin portal.",
-        "required_cartons": "Enter equivalent cartons to calculate vehicle capacity",
-        "equivalent_cartons": "Equivalent cartons (optional)",
+        "required_meters_per_carton": "Meters per carton is required to calculate vehicle capacity",
+        "total_cartons": "Total {{quantity}} cartons",
+        "total_meters": "Total {{quantity}} meters",
         "unit_price": "Unit price ($)",
         "carton_price": "Price per carton ($)",
         "meter_price": "Price per meter ($)",
@@ -3726,6 +3727,8 @@
                        "show":  "Show"
                    },
     "invoice":  {
+        "shipping_estimate": "Estimated vehicles",
+        "shipping_partial": "The estimate covers items with a carton-based load. Some items require a separate shipping estimate.",
                     "preview_title":  "Invoice Preview",
                     "preview_subtitle":  "Order Details Preview",
                     "agent_name":  "Office / Agent Name:",

@@ -14,8 +14,9 @@
         "meter_quantity": "Metr sany",
         "meters_per_carton": "Bir kartondaky metr (islege görä)",
         "approved_unit": "Tassyklanan birligi ýa-da bahany dolandyryş panelinde üýtgediň.",
-        "required_cartons": "Ulagyň sygymyny hasaplamak üçin deň karton sanyny giriziň",
-        "equivalent_cartons": "Deň karton sany (islege görä)",
+        "required_meters_per_carton": "Ulagyň sygymyny hasaplamak üçin bir kartondaky metr gerek",
+        "total_cartons": "Jemi {{quantity}} karton",
+        "total_meters": "Jemi {{quantity}} metr",
         "unit_price": "Birligiň bahasy ($)",
         "carton_price": "Kartonyň bahasy ($)",
         "meter_price": "Metriň bahasy ($)",
@@ -3726,6 +3727,8 @@
                        "show":  "Görkez"
                    },
     "invoice":  {
+        "shipping_estimate": "Takmynan ulag sany",
+        "shipping_partial": "Hasap karton boýunça ýüklenýän harytlary öz içine alýar. Käbir harytlar üçin ýük aýry hasaplanýar.",
                     "preview_title":  "Faktura Gözden Geçirişi",
                     "preview_subtitle":  "Sargyt maglumatlaryny görmek",
                     "agent_name":  "Ofis ýa-da wekiliň ady:",

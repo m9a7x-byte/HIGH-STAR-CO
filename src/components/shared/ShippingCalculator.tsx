@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Truck, Info } from 'lucide-react';
 import { Card } from '../ui';
 import { db } from '../../lib/db';
+import { getRequiredVehicles, getShippingLoad, getVehicleOptions } from '../../lib/shipping';
 
 interface ShippingCalculatorProps {
     cartonCount: number;
@@ -17,42 +18,11 @@ export const ShippingCalculator = ({ cartonCount, bagCount = 0, bucketCount = 0,
   const { t } = useTranslation();
   const [localSelectedType, setLocalSelectedType] = useState<'kia' | 'canter' | 'trailer'>('kia');
   const selectedType = targetVehicle ? (targetVehicle.toLowerCase() as 'kia'|'canter'|'trailer') : localSelectedType;
-  const config = db.vehicleConfig;
-
-  let label = '';
-  let capacity = 0;
-
-  switch(selectedType) {
-    case 'kia': 
-      capacity = config.kiaCapacity;
-      label = t('agent_dashboard.vehicle_kia');
-      break;
-    case 'canter': 
-      capacity = config.canterCapacity;
-      label = t('agent_dashboard.vehicle_canter');
-      break;
-    case 'trailer': 
-      capacity = config.trailerCapacity;
-      label = t('agent_dashboard.vehicle_trailer');
-      break;
-  }
-
-  // Conversion Logic: 80 Bags = 5 Cartons space
-  // Ratio: 5 / 80 = 0.0625 cartons per bag
-  const BAG_TO_CARTON_RATIO = 0.0625;
-  const bagEquivalentInCartons = bagCount * BAG_TO_CARTON_RATIO;
-  
-  const totalUnits = cartonCount + bagEquivalentInCartons;
-  
-  const needed = totalUnits / capacity;
-  const count = Math.ceil(needed) || 0;
+  const vehicleOptions = getVehicleOptions(db.vehicleConfig);
+  const { capacity, label } = vehicleOptions.find(option => option.id === selectedType) ?? vehicleOptions[0];
+  const totalUnits = getShippingLoad(cartonCount, bagCount);
+  const count = getRequiredVehicles(totalUnits, capacity) ?? 0;
   const percentage = count > 0 ? Math.min((totalUnits / (count * capacity)) * 100, 100) : 0;
-
-  const vehicleOptions = [
-    { id: 'kia', label: t('agent_dashboard.vehicle_kia'), cap: config.kiaCapacity }, 
-    { id: 'canter', label: t('agent_dashboard.vehicle_canter'), cap: config.canterCapacity }, 
-    { id: 'trailer', label: t('agent_dashboard.vehicle_trailer'), cap: config.trailerCapacity }
-  ];
 
   if ((bucketCount > 0 || pieceCount > 0) && totalUnits === 0) return <Card className="p-5 mt-6">{bucketCount > 0 && <p className="font-black text-[#0e3c63]">أصباغ: {bucketCount} سطلة</p>}{pieceCount > 0 && <p className="font-black text-[#0e3c63]">فلين: {pieceCount} قطعة</p>}<p className="text-sm text-gray-600 mt-2">شحن القطع والأصباغ يحدد حسب المقاس والوزن؛ لا تُحوّل إلى كارتونات في تقدير المركبات.</p></Card>;
 
@@ -98,19 +68,19 @@ export const ShippingCalculator = ({ cartonCount, bagCount = 0, bucketCount = 0,
       </div>
 
       <div className="grid grid-cols-3 gap-2 mb-4">
-        {vehicleOptions.map(t => (
+        {vehicleOptions.map(vehicle => (
           <button
-            key={t.id}
+            key={vehicle.id}
             onClick={() => {
-              setLocalSelectedType(t.id as any);
+              setLocalSelectedType(vehicle.id);
               if (onTargetVehicleChange) {
-                 onTargetVehicleChange(t.id.toUpperCase());
+                 onTargetVehicleChange(vehicle.id.toUpperCase());
               }
             }}
-            className={`py-3 rounded-xl transition-all border flex flex-col items-center justify-center gap-1 ${selectedType === t.id ? 'bg-blue-50 text-[#0e3c63] border-[#0e3c63] shadow-md ring-2 ring-blue-100/50' : 'bg-white text-gray-500 border-gray-200 hover:border-blue-200 hover:bg-gray-50'}`}
+            className={`py-3 rounded-xl transition-all border flex flex-col items-center justify-center gap-1 ${selectedType === vehicle.id ? 'bg-blue-50 text-[#0e3c63] border-[#0e3c63] shadow-md ring-2 ring-blue-100/50' : 'bg-white text-gray-500 border-gray-200 hover:border-blue-200 hover:bg-gray-50'}`}
           >
-            <span className="text-xs font-black">{t.label}</span>
-            <span className={`text-[11px] font-mono font-black ${selectedType === t.id ? 'text-[#0e3c63]' : 'text-gray-400'}`}>{t.cap}</span>
+            <span className="text-xs font-black">{t(vehicle.label)}</span>
+            <span className={`text-[11px] font-mono font-black ${selectedType === vehicle.id ? 'text-[#0e3c63]' : 'text-gray-400'}`}>{vehicle.capacity}</span>
           </button>
         ))}
       </div>
@@ -119,7 +89,7 @@ export const ShippingCalculator = ({ cartonCount, bagCount = 0, bucketCount = 0,
         <p className="text-gray-400 text-[10px] mb-1 font-black uppercase tracking-widest">{t('agent_dashboard.req_vehicles')}</p>
         <div className="flex items-center justify-center gap-2 mb-3">
             <span className="text-3xl font-black text-[#0e3c63] font-mono tracking-tighter">{count}</span>
-            <span className="text-sm font-black text-gray-600">{label}</span>
+            <span className="text-sm font-black text-gray-600">{t(label)}</span>
         </div>
         
         {/* Progress Bar for last vehicle fill */}
