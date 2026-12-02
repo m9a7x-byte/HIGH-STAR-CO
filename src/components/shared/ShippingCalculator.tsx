@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Truck, Info } from 'lucide-react';
 import { Card } from '../ui';
 import { db } from '../../lib/db';
-import { getRequiredVehicles, getShippingLoad, getVehicleOptions } from '../../lib/shipping';
+import { getRequiredVehicles, getShippingLoad, getVehicleFillPercentage, getVehicleOptions } from '../../lib/shipping';
 
 interface ShippingCalculatorProps {
     cartonCount: number;
@@ -22,7 +22,7 @@ export const ShippingCalculator = ({ cartonCount, bagCount = 0, bucketCount = 0,
   const { capacity, label } = vehicleOptions.find(option => option.id === selectedType) ?? vehicleOptions[0];
   const totalUnits = getShippingLoad(cartonCount, bagCount);
   const count = getRequiredVehicles(totalUnits, capacity) ?? 0;
-  const percentage = count > 0 ? Math.min((totalUnits / (count * capacity)) * 100, 100) : 0;
+  const percentage = getVehicleFillPercentage(totalUnits, capacity, count);
 
   if ((bucketCount > 0 || pieceCount > 0) && totalUnits === 0) return <Card className="p-5 mt-6">{bucketCount > 0 && <p className="font-black text-[#0e3c63]">أصباغ: {bucketCount} سطلة</p>}{pieceCount > 0 && <p className="font-black text-[#0e3c63]">فلين: {pieceCount} قطعة</p>}<p className="text-sm text-gray-600 mt-2">شحن القطع والأصباغ يحدد حسب المقاس والوزن؛ لا تُحوّل إلى كارتونات في تقدير المركبات.</p></Card>;
 
@@ -92,7 +92,7 @@ export const ShippingCalculator = ({ cartonCount, bagCount = 0, bucketCount = 0,
             <span className="text-sm font-black text-gray-600">{t(label)}</span>
         </div>
         
-        {/* Progress Bar for last vehicle fill */}
+        {/* Fill across all required vehicles */}
         <div className="w-full bg-gray-200 h-2 rounded-full overflow-hidden shadow-inner border border-gray-100">
            <div 
              className={`h-full transition-all duration-700 ${percentage >= 90 ? 'bg-red-500' : percentage >= 70 ? 'bg-orange-500' : 'bg-green-500'}`} 

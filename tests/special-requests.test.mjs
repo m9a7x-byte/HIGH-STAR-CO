@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { calculateLineTotal } from '../src/lib/orderMoney.ts';
 import { toOrderUpdateItem } from '../src/lib/orderItems.ts';
 import { getCatalogCartCounts } from '../src/lib/productFamilies.ts';
-import { getRequiredVehicles, isShippingLoadOverCapacity } from '../src/lib/shipping.ts';
+import { getRequiredVehicles, getVehicleFillPercentage, isShippingLoadOverCapacity } from '../src/lib/shipping.ts';
 import { getSpecialRequestMeasurements, getSpecialRequestTitle, getSpecialRequestUnit, normalizeSpecialRequestDetails } from '../src/lib/specialRequests.ts';
 
 test('carton and meter requests price the selected quantity once', () => {
@@ -32,7 +32,16 @@ test('fractional carton conversions filling a vehicle exactly do not require ano
     assert.ok(load > 140);
     assert.equal(isShippingLoadOverCapacity(load, 140), false);
     assert.equal(getRequiredVehicles(load, 140), 1);
+    assert.equal(getVehicleFillPercentage(load, 140, 1), 100);
     assert.equal(getRequiredVehicles(140.01, 140), 2);
+});
+
+test('vehicle fill uses the combined capacity of all required vehicles', () => {
+    assert.equal(getRequiredVehicles(719, 140), 6);
+    assert.equal(getVehicleFillPercentage(719, 140, 6).toFixed(1), '85.6');
+    assert.equal(getVehicleFillPercentage(719, 180, 4).toFixed(1), '99.9');
+    assert.equal(getVehicleFillPercentage(719, 240, 3).toFixed(1), '99.9');
+    assert.equal(getVehicleFillPercentage(0, 140, 0), 0);
 });
 
 test('optional conversion, legacy quantities and different material families retain their units', () => {

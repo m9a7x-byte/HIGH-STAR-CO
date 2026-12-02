@@ -54,14 +54,24 @@ if (mobilePreview) {
 }
 const item = { id: 1, productId: 1, productCode: 'TEST-1', productName: 'منتج اختبار', productDimensions: '10x10', productSaleMode: 'CARTON', productMetersPerCarton: 10, quantityCartons: 5, quantityMeters: 0, unitPriceCarton: 20, unitPriceMeter: 2, totalPrice: 100 };
 db.orders = ['PENDING_TRANSFER','WAITING','IN_PROGRESS','COMPLETED','PENDING_PAYMENT'].map((productionStatus, i) => ({ id: 34 + i, agentId: agent.id, agentName: agent.fullName, agentProvince: 'بغداد', totalAmount: i === 3 ? 11376.96 : 100, subTotalAmount: i === 3 ? 11376.96 : 100, paidAmount: 0, discountValue: 0, discountType: 'FIXED', productionStatus, paymentStatus: 'PENDING', items: [{ ...item }], paymentHistory: [], totalVolume: 0.5, createdAt: now, agentEditUnlocked: true, estimatedDays: 2, movedToProductionAt: now, hasSpecialRequest: false }));
-if (new URLSearchParams(location.search).has('shippingPreview')) {
+const shippingPreview = new URLSearchParams(location.search).get('shippingPreview');
+if (shippingPreview === 'order44') {
+  db.orders[0] = { ...db.orders[0], id: 44, items: [
+    { ...item, quantityCartons: 704 },
+    { ...item, id: 2, productSaleMode: 'PIECE', quantityCartons: 85, productMetersPerCarton: 0 },
+    { ...item, id: 3, productId: -1, productCode: 'طلب خاص', isSpecialRequest: true, quantityCartons: 360,
+      specialRequestDetails: { family: 'STYROFOAM', title: 'فلين بالمتر', unit: 'METER', metersPerCarton: 24 } }
+  ] };
+} else if (shippingPreview === '') {
   db.orders[0].items = [
-    { ...item, quantityCartons: 55 },
+    { ...item, quantityCartons: 40, quantityMeters: 50 },
     { ...item, id: 2, productId: -1, productCode: 'طلب خاص', isSpecialRequest: true, quantityCartons: 5400,
       specialRequestDetails: { family: 'STYROFOAM', title: 'فلين بالمتر', unit: 'METER', metersPerCarton: 10 } },
     { ...item, id: 3, productId: 3, productCode: 'TEST-3', quantityCartons: 80 },
     { ...item, id: 4, productId: -1, productCode: 'طلب خاص', isSpecialRequest: true, quantityCartons: 100,
-      specialRequestDetails: { family: 'STYROFOAM', title: 'فلين بدون تحويل', unit: 'METER' } }
+      specialRequestDetails: { family: 'STYROFOAM', title: 'فلين بدون تحويل', unit: 'METER' } },
+    { ...item, id: 5, productId: -1, productCode: 'طلب خاص', isSpecialRequest: true, quantityCartons: 10,
+      specialRequestDetails: { family: 'STYROFOAM', title: 'فلين خاص بالكارتون', unit: 'CARTON', metersPerCarton: 20 } }
   ];
 }
 if (new URLSearchParams(location.search).has('noPersonalOrders')) db.orders = [];

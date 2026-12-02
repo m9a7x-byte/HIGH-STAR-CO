@@ -8,7 +8,7 @@ import { Order } from '../../types';
 import { db } from '../../lib/db';
 import { sortOrderItemsByProductCode } from '../../lib/orderItems';
 import { getSpecialRequestMeasurements, getSpecialRequestTitle, getSpecialRequestUnit } from '../../lib/specialRequests';
-import { getRequiredVehicles, getShippingLoad, getVehicleOptions } from '../../lib/shipping';
+import { getRequiredVehicles, getShippingLoad, getVehicleFillPercentage, getVehicleOptions } from '../../lib/shipping';
 import { createPortal, flushSync } from 'react-dom';
 
 interface InvoiceModalProps {
@@ -52,6 +52,7 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
 
     const quantityLocale = i18n.resolvedLanguage === 'tkm' ? 'tk' : i18n.resolvedLanguage;
     const quantityFormat = new Intl.NumberFormat(quantityLocale, { maximumFractionDigits: 6 });
+    const fillFormat = new Intl.NumberFormat(quantityLocale, { style: 'percent', maximumFractionDigits: 1 });
     const printConversionFormat = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 6 });
     const renderLineQuantity = (value: number, isConversion = false) => (
         <>
@@ -76,28 +77,55 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
     const unitTotals: Record<keyof typeof quantityUnitKeys, number> = { كارتون: 0, قطعة: 0, كيس: 0, سطلة: 0, وحدة: 0, متر: 0 };
     let cartonMetersTotal = 0;
     let looseMetersTotal = 0;
-    let shippingCartons = 0;
-    let shippingBags = 0;
-    let hasUnmeasuredLoad = false;
+    const shipping = {
+        cartons: 0, specialCartons: 0, specialCartonMeters: 0, specialMeters: 0, specialMeterCartons: 0, unconvertedSpecialMeters: 0,
+        extraMeters: 0, extraMeterCartons: 0, unconvertedExtraMeters: 0, pieces: 0, bags: 0, buckets: 0, unclassified: 0
+    };
     for (const line of invoiceLines) {
         unitTotals[line.unit] += line.quantity;
         cartonMetersTotal += line.cartonMeters;
         looseMetersTotal += line.looseMeters;
 
         if (line.unit === 'كارتون') {
-            shippingCartons += line.quantity;
-            if (line.looseMeters > 0 && line.metersPerCarton > 0) shippingCartons += line.looseMeters / line.metersPerCarton;
-            else if (line.looseMeters > 0) hasUnmeasuredLoad = true;
-        } else if (line.unit === 'متر' && line.equivalentCartons !== undefined) {
-            shippingCartons += line.equivalentCartons;
+            if (line.item.isSpecialRequest) {
+                shipping.specialCartons += line.quantity;
+                shipping.specialCartonMeters += line.cartonMeters;
+            } else {
+                shipping.cartons += line.quantity;
+                shipping.extraMeters += line.looseMeters;
+                if (line.metersPerCarton > 0) shipping.extraMeterCartons += line.looseMeters / line.metersPerCarton;
+                else shipping.unconvertedExtraMeters += line.looseMeters;
+            }
+        } else if (line.unit === 'متر') {
+            shipping.specialMeters += line.quantity;
+            if (line.equivalentCartons !== undefined) shipping.specialMeterCartons += line.equivalentCartons;
+            else shipping.unconvertedSpecialMeters += line.quantity;
         } else if (line.unit === 'كيس' || (line.item.isSpecialRequest && line.item.specialRequestDetails?.family === 'ADHESIVE')) {
-            shippingBags += line.quantity;
+            shipping.bags += line.quantity;
         } else if (line.quantity > 0) {
-            hasUnmeasuredLoad = true;
+            if (line.unit === 'قطعة') shipping.pieces += line.quantity;
+            else if (line.unit === 'سطلة' || line.item.specialRequestDetails?.family === 'PAINT') shipping.buckets += line.quantity;
+            else shipping.unclassified += line.quantity;
         }
     }
     const quantityUnits = (Object.keys(quantityUnitKeys) as Array<keyof typeof quantityUnitKeys>).filter(unit => unitTotals[unit] > 0);
-    const shippingLoad = getShippingLoad(shippingCartons, shippingBags);
+    const shippingCartons = shipping.cartons + shipping.specialCartons + shipping.specialMeterCartons + shipping.extraMeterCartons;
+    const shippingLoad = getShippingLoad(shippingCartons, shipping.bags);
+    const hasUnmeasuredLoad = shipping.unconvertedSpecialMeters + shipping.unconvertedExtraMeters + shipping.pieces + shipping.buckets + shipping.unclassified > 0;
+    const formatEquivalent = (cartons: number, unconverted = 0) => [
+        cartons > 0 && t('invoice.shipping_equivalent', { quantity: quantityFormat.format(cartons) }),
+        unconverted > 0 && t('invoice.shipping_missing_conversion', { quantity: quantityFormat.format(unconverted) })
+    ].filter(Boolean).join(' · ');
+    const shippingDetails = [
+        { label: 'invoice.shipping_regular_cartons', quantity: shipping.cartons, unit: 'invoice.unit_carton' },
+        { label: 'invoice.shipping_pieces', quantity: shipping.pieces, unit: 'invoice.unit_piece', detail: t('invoice.shipping_separate') },
+        { label: 'invoice.shipping_special_meters', quantity: shipping.specialMeters, unit: 'invoice.unit_meter', detail: formatEquivalent(shipping.specialMeterCartons, shipping.unconvertedSpecialMeters) },
+        { label: 'invoice.shipping_special_cartons', quantity: shipping.specialCartons, unit: 'invoice.unit_carton', detail: shipping.specialCartonMeters > 0 ? t('invoice.shipping_known_meters', { quantity: quantityFormat.format(shipping.specialCartonMeters) }) : undefined },
+        { label: 'invoice.shipping_extra_meters', quantity: shipping.extraMeters, unit: 'invoice.unit_meter', detail: formatEquivalent(shipping.extraMeterCartons, shipping.unconvertedExtraMeters) },
+        { label: 'special_request.adhesive', quantity: shipping.bags, unit: 'invoice.unit_bag', detail: formatEquivalent(getShippingLoad(0, shipping.bags)) },
+        { label: 'special_request.paint', quantity: shipping.buckets, unit: 'invoice.unit_bucket', detail: t('invoice.shipping_separate') },
+        { label: 'invoice.shipping_unspecified', quantity: shipping.unclassified, unit: 'invoice.unit_custom' }
+    ].filter(line => line.quantity > 0);
 
     return createPortal(
         <>
@@ -336,15 +364,47 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                             </div>
                         </dl>
 
-                        <section aria-label={t('invoice.shipping_estimate')} className="mb-4 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-[#0e3c63] print:hidden sm:p-4">
-                            <h3 className="mb-2 flex items-center gap-2 text-sm font-black"><Truck size={17} /> {t('invoice.shipping_estimate')}</h3>
-                            <dl className="grid grid-cols-3 gap-2 text-center">
+                        <section aria-label={t('invoice.shipping_estimate')} className="mb-4 rounded-2xl border border-slate-200 bg-gradient-to-b from-white to-slate-50 p-3 text-[#0e3c63] print:hidden sm:p-4">
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                <h3 className="flex items-center gap-2 text-sm font-black"><Truck size={17} aria-hidden="true" /> {t('invoice.shipping_estimate')}</h3>
+                                {(shippingLoad > 0 || !hasUnmeasuredLoad) && (
+                                    <p className="text-xs font-bold text-slate-600">{t('invoice.shipping_load', { quantity: quantityFormat.format(shippingLoad) })}</p>
+                                )}
+                            </div>
+                            {shippingDetails.length > 0 && (
+                                <dl aria-label={t('invoice.shipping_breakdown')} className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                                    {shippingDetails.map(line => (
+                                        <div key={line.label} className="min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2 last:odd:col-span-2 sm:last:odd:col-span-1">
+                                            <dt className="text-xs font-bold text-slate-600">{t(line.label)}</dt>
+                                            <dd className="text-sm font-black"><bdi>{quantityFormat.format(line.quantity)}</bdi> {t(line.unit)}</dd>
+                                            {line.detail && <dd className="text-[11px] font-semibold text-slate-600">{line.detail}</dd>}
+                                        </div>
+                                    ))}
+                                </dl>
+                            )}
+                            <dl className="grid grid-cols-3 gap-2 sm:gap-3">
                                 {getVehicleOptions(systemConfigs).map(vehicle => {
                                     const count = getRequiredVehicles(shippingLoad, vehicle.capacity);
+                                    const hasEstimate = count !== null && (count > 0 || !hasUnmeasuredLoad);
+                                    const fill = count === null ? 0 : getVehicleFillPercentage(shippingLoad, vehicle.capacity, count);
+                                    const fillLabel = t('agent_dashboard.fill');
                                     return (
-                                        <div key={vehicle.id} className="min-w-0 rounded-xl border border-slate-200 bg-white p-2">
-                                            <dt className="text-xs font-bold">{t(vehicle.label)}</dt>
-                                            <dd className="mt-1 text-lg font-black tabular-nums"><bdi>{count === null || (count === 0 && hasUnmeasuredLoad) ? '—' : quantityFormat.format(count)}</bdi></dd>
+                                        <div key={vehicle.id} className="min-w-0 rounded-xl border border-slate-200 bg-white p-2.5 shadow-xs sm:p-3">
+                                            <dt className="text-xs font-bold text-slate-700">{t(vehicle.label)}</dt>
+                                            <dd className="mt-1">
+                                                <bdi className="text-xl font-black leading-tight tabular-nums sm:text-2xl">{hasEstimate ? quantityFormat.format(count) : '—'}</bdi>
+                                                {hasEstimate && (
+                                                    <div className="mt-2 space-y-1.5 border-t border-slate-100 pt-2">
+                                                        <div className="flex flex-wrap items-center justify-between gap-x-1 text-[10px] font-bold sm:text-xs">
+                                                            <span className="text-slate-600">{fillLabel}</span>
+                                                            <bdi className="tabular-nums">{fillFormat.format(fill / 100)}</bdi>
+                                                        </div>
+                                                        <div role="progressbar" aria-label={`${fillLabel} ${t(vehicle.label)}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill * 10) / 10} className="h-1.5 overflow-hidden rounded-full bg-slate-200">
+                                                            <div className="h-full rounded-full bg-gradient-to-r from-[#0e3c63] to-[#2f7eaa]" style={{ width: `${fill}%` }} />
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </dd>
                                         </div>
                                     );
                                 })}

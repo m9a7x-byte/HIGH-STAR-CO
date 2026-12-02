@@ -19,3 +19,6 @@ export const getRequiredVehicles = (load: number, capacity: number) => {
     if (!Number.isFinite(fullVehicles)) return null;
     return fullVehicles + Number(isShippingLoadOverCapacity(load, fullVehicles * capacity));
 };
+
+export const getVehicleFillPercentage = (load: number, capacity: number, count: number) =>
+    count > 0 ? Math.min((load / capacity / count) * 100, 100) : 0;

@@ -37,6 +37,12 @@ const makeDraft = (family: ProductFamily, item?: EditableSpecialRequest): Draft 
 
 const fieldClass = 'w-full rounded-xl border-2 border-gray-200 bg-white px-3 py-2 text-sm font-bold text-gray-800 outline-none focus:border-amber-500';
 
+const draftPriceTotal = (quantity: number, price: number) => {
+    if (!(quantity > 0) || price < 0) return null;
+    const total = calculateLineTotal(quantity, price);
+    return Number.isFinite(total) ? total : null;
+};
+
 export const SpecialRequestEditor = ({ family, item, allowPrice = false, lockBillingUnit = false, requireMeterCartons = false, onClose, onSave }: {
     family: ProductFamily;
     item?: EditableSpecialRequest;
@@ -47,7 +53,9 @@ export const SpecialRequestEditor = ({ family, item, allowPrice = false, lockBil
     onSave: (items: OrderItem[]) => void;
 }) => {
     const { t, i18n } = useTranslation();
-    const quantityFormat = new Intl.NumberFormat(i18n.resolvedLanguage === 'tkm' ? 'tk' : i18n.resolvedLanguage, { maximumFractionDigits: 6 });
+    const locale = i18n.resolvedLanguage === 'tkm' ? 'tk' : i18n.resolvedLanguage;
+    const quantityFormat = new Intl.NumberFormat(locale, { maximumFractionDigits: 6 });
+    const priceFormat = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const [rows, setRows] = useState(() => [makeDraft(family, item)]);
     const [error, setError] = useState('');
     const update = (id: string, fields: Partial<Draft>) => {
@@ -69,6 +77,11 @@ export const SpecialRequestEditor = ({ family, item, allowPrice = false, lockBil
         });
     };
 
+    const formattedPrice = (row: Draft) => {
+        const total = draftPriceTotal(Number(row.quantity), Number(row.price));
+        return total === null ? '—' : `$${priceFormat.format(total)}`;
+    };
+
     const submit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         event.stopPropagation();
@@ -77,7 +90,8 @@ export const SpecialRequestEditor = ({ family, item, allowPrice = false, lockBil
                 const quantity = Number(row.quantity);
                 const price = Number(row.price);
                 const note = row.note.trim();
-                if (!Number.isFinite(price) || price < 0 || !Number.isFinite(quantity * price)) throw new Error();
+                const totalPrice = draftPriceTotal(quantity, price);
+                if (totalPrice === null) throw new Error();
                 const details: SpecialRequestDetails = row.family === 'STYROFOAM'
                     ? { family: row.family, title: row.title, unit: row.unit, metersPerCarton: row.metersPerCarton === '' ? undefined : Number(row.metersPerCarton) }
                     : { family: row.family };
@@ -91,7 +105,7 @@ export const SpecialRequestEditor = ({ family, item, allowPrice = false, lockBil
                     quantityMeters: 0,
                     unitPriceCarton: price,
                     unitPriceMeter: 0,
-                    totalPrice: calculateLineTotal(quantity, price),
+                    totalPrice,
                     isSpecialRequest: true,
                     specialRequestNote: note || undefined,
                     specialRequestDetails: normalizeSpecialRequestDetails(details, quantity)
@@ -160,14 +174,20 @@ export const SpecialRequestEditor = ({ family, item, allowPrice = false, lockBil
                                             {t(row.unit === 'METER' && requireMeterCartons ? 'special_request.required_meters_per_carton' : 'special_request.meters_per_carton')}
                                             <input className={fieldClass} type="number" min="0" step="any" required={row.unit === 'METER' && requireMeterCartons} value={row.metersPerCarton} onChange={event => update(row.id, { metersPerCarton: event.target.value })} />
                                         </label>
-                                        <output className="mt-1 block text-sm font-bold text-[#0e3c63]">{convertedQuantity(row)}</output>
+                                        <output aria-label={t(row.unit === 'METER' ? 'special_request.carton_quantity' : 'special_request.meter_quantity')} className="mt-1 block text-sm font-bold text-[#0e3c63]">{convertedQuantity(row)}</output>
                                     </div>
                                 )}
                                 {allowPrice && (
-                                    <label className="text-xs font-bold text-gray-700">
-                                        {t(row.family !== 'STYROFOAM' ? 'special_request.unit_price' : row.unit === 'CARTON' ? 'special_request.carton_price' : 'special_request.meter_price')}
-                                        <input className={fieldClass} type="number" min="0" step="any" value={row.price} onChange={event => update(row.id, { price: event.target.value })} />
-                                    </label>
+                                    <>
+                                        <label className="text-xs font-bold text-gray-700">
+                                            {t(row.family !== 'STYROFOAM' ? 'special_request.unit_price' : row.unit === 'CARTON' ? 'special_request.carton_price' : 'special_request.meter_price')}
+                                            <input className={fieldClass} type="number" min="0" step="any" value={row.price} onChange={event => update(row.id, { price: event.target.value })} />
+                                        </label>
+                                        <output aria-label={t('special_request.line_total')} className="flex items-center justify-between gap-2 self-end rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm font-bold text-emerald-800">
+                                            <span>{t('special_request.line_total')}</span>
+                                            <bdi dir="ltr" className="font-black tabular-nums">{formattedPrice(row)}</bdi>
+                                        </output>
+                                    </>
                                 )}
                             </div>
                         </div>
