@@ -11,6 +11,7 @@ declare global {
             downloadUpdate: () => void;
             quitAndInstall: () => void;
             getVersion: () => Promise<string>;
+            saveInvoicePdf?: (orderId: string, pdf: ArrayBuffer) => Promise<void>;
         };
     }
 }

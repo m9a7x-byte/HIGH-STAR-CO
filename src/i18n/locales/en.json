@@ -361,6 +361,7 @@
                    "price_per_meter":  "Price per Meter",
                    "product_desc":  "Product description...",
                    "qty_label":  "Quantity",
+                   "piece_quantity": "Number of pieces",
                    "price_dollar_label":  "Price ($)",
                    "total_label":  "Total",
                    "carton_price_total":  "Total Amount",
@@ -3781,6 +3782,9 @@
                     "close":  "Close",
                     "print_no_price":  "Print w/o Price",
                     "print_a4":  "Print A4",
+                    "export_pdf": "Export PDF",
+                    "pdf_exporting": "Exporting PDF…",
+                    "pdf_export_failed": "The invoice could not be exported. Please try again.",
                     "invoice_title":  "Invoice Details"
                 },
     "datepicker":  {

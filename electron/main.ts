@@ -1,6 +1,13 @@
-const { app, BrowserWindow, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, nativeImage } = require('electron');
 const path = require('path');
 const { autoUpdater } = require('electron-updater');
+import type { IpcMainInvokeEvent } from 'electron';
+import { writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+
+const isDev = process.env.NODE_ENV === 'development';
+const rendererEntry = path.join(__dirname, '../dist/index.html');
+const rendererUrl = isDev ? 'http://localhost:3000/' : pathToFileURL(rendererEntry).href;
 
 // Auto-Update Configuration
 autoUpdater.autoDownload = false;
@@ -105,6 +112,26 @@ if (!gotTheLock) {
         return app.getVersion();
     });
 
+    ipcMain.handle('save-invoice-pdf', async (event: IpcMainInvokeEvent, orderId: unknown, payload: unknown) => {
+        const window = mainWindow;
+        const frame = event.senderFrame;
+        if (!window || event.sender !== window.webContents || !frame || frame !== event.sender.mainFrame ||
+            frame.url.split(/[?#]/, 1)[0] !== rendererUrl ||
+            typeof orderId !== 'string' || !/^[\w-]{1,80}$/.test(orderId) || !(payload instanceof ArrayBuffer)) {
+            throw new Error('Invalid invoice export request');
+        }
+
+        const pdf = Buffer.from(payload);
+        if (pdf.subarray(0, 5).toString('latin1') !== '%PDF-') throw new Error('Invalid invoice PDF');
+        const { canceled, filePath } = await dialog.showSaveDialog(window, {
+            defaultPath: `VOGA-Invoice-${orderId}.pdf`,
+            filters: [{ name: 'PDF', extensions: ['pdf'] }]
+        });
+        if (canceled || !filePath) return;
+
+        await writeFile(filePath, pdf);
+    });
+
     function createSplashWindow() {
         const iconPath = path.join(__dirname, 'icon.ico');
 
@@ -147,13 +174,11 @@ if (!gotTheLock) {
             },
         });
 
-        const isDev = process.env.NODE_ENV === 'development';
-
         if (isDev) {
-            mainWindow.loadURL('http://localhost:3000');
+            mainWindow.loadURL(rendererUrl);
             mainWindow.webContents.openDevTools();
         } else {
-            mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+            mainWindow.loadFile(rendererEntry);
         }
 
         mainWindow.once('ready-to-show', () => {

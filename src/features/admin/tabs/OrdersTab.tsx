@@ -1,6 +1,7 @@
-import { getProductFamily, getProductUnit, isUnitPricedProduct, snapshotProductUnits } from '../../../lib/productFamilies';
+import { getProductFamily, getProductUnit, isPieceProduct, isUnitPricedProduct, snapshotProductUnits, validateProductQuantities } from '../../../lib/productFamilies';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
     Search, Eye, Edit, Wallet, AlertCircle, Hourglass, Activity, Filter, ChevronDown,
     Plus, Trash2, Banknote, ShoppingBag, CreditCard, Clock, Send, X, Save, Box, Layers,
@@ -30,8 +31,60 @@ type PriceField = 'unitPriceCarton' | 'unitPriceMeter';
 type PriceEditTarget = { scope: PriceEditScope; itemId: OrderItem['id']; field: PriceField; value: string };
 
 const PRICE_CHANGE_PERCENTAGES = [5, 10];
+const manualQuantityLabels = {
+    كارتون: 'batch3.txt_zrhwww_5353',
+    قطعة: 'orders.piece_quantity',
+    كيس: 'batch3.txt_hoh391_5353',
+    سطلة: 'invoice.unit_bucket'
+} as const;
+const extraMetersLabel = 'batch3.txt_pxkoh8_5353';
+const manualQuantityValue = (text: string) => text === '.' ? 0 : Number(text);
+
+const ManualQuantityInput = ({ value, onChange, whole = false, autoFocus, className, label }: {
+    value: string | number;
+    onChange: (value: string) => void;
+    whole?: boolean;
+    autoFocus?: boolean;
+    className: string;
+    label?: string;
+}) => {
+    const [editingText, setEditingText] = useState<string | null>(null);
+    return (
+        <input type="text" dir="ltr" inputMode={whole ? 'numeric' : 'decimal'} autoFocus={autoFocus} autoComplete="off"
+            aria-label={label} placeholder="0" value={editingText ?? value} className={className}
+            onBlur={() => setEditingText(null)}
+            onChange={event => {
+                const text = event.target.value.trim()
+                    .replace(/[٠-٩]/g, digit => String(digit.charCodeAt(0) - 0x660))
+                    .replace(/[۰-۹]/g, digit => String(digit.charCodeAt(0) - 0x6f0))
+                    .replace(/[٫,]/g, '.');
+                if (!/^\d*(?:\.\d*)?$/.test(text) || !Number.isFinite(manualQuantityValue(text))) return;
+                if (typeof value === 'number') setEditingText(text);
+                onChange(text);
+            }} />
+    );
+};
+
+const ManualQuantityField = ({ label, icon: Icon, value, onChange, whole = false, autoFocus = false }: {
+    label: string;
+    icon: typeof Box;
+    value: string;
+    onChange: (value: string) => void;
+    whole?: boolean;
+    autoFocus?: boolean;
+}) => (
+    <label className="flex min-w-0 cursor-text flex-col rounded-2xl border border-slate-200 bg-white px-2.5 pb-2 pt-2.5 shadow-sm transition-colors focus-within:border-[#0e3c63] focus-within:ring-2 focus-within:ring-blue-200 sm:px-3">
+        <span className="flex items-center gap-1.5 text-xs font-bold leading-4 text-[#0e3c63]">
+            <Icon aria-hidden="true" size={15} className="shrink-0" />
+            <span className="min-w-0 break-words">{label}</span>
+        </span>
+        <ManualQuantityInput autoFocus={autoFocus} whole={whole} value={value} onChange={onChange}
+            className="mt-auto h-11 w-full min-w-0 bg-transparent px-1 text-center text-xl font-black tabular-nums text-[#0e3c63] placeholder:text-slate-400 outline-hidden" />
+    </label>
+);
 
 export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, onNavigateToAgent, userPermissions, onUpdateStatus, products, agents }: any) => {
+    const { t } = useTranslation();
     const { user: currentUser } = useAuth();
     const toast = useToast();
 
@@ -77,6 +130,8 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
     const [manualDiscountType, setManualDiscountType] = useState<'FIXED' | 'PERCENT'>('FIXED');
     const [manualOrderSearch, setManualOrderSearch] = useState('');
     const [manualOrderSearchType, setManualOrderSearchType] = useState<'STYROFOAM' | 'ADHESIVE' | 'PAINT'>('STYROFOAM');
+    const [manualProductDraft, setManualProductDraft] = useState<{ productId: Product['id']; count: string; meters: string } | null>(null);
+    const manualSearchInput = useRef<HTMLInputElement>(null);
     const [manualCustomPricePercentage, setManualCustomPricePercentage] = useState('');
 
     const [specialEditor, setSpecialEditor] = useState<{ scope: PriceEditScope; index?: number } | null>(null);
@@ -510,12 +565,37 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
         });
     }, [products, manualOrderSearch, manualOrderSearchType]);
 
-    const addProductToManualOrder = (p: Product) => {
+    const selectedManualProduct = productsForManual.find((product: Product) => product.id === manualProductDraft?.productId);
+    const selectedManualProductUsesMeters = selectedManualProduct && !isUnitPricedProduct(selectedManualProduct, db.categories);
+
+    const selectManualProduct = (product: Product) => {
+        if (manualOrderItems.some(item => String(item.productId) === String(product.id))) {
+            toast.info('المنتج موجود بالفعل في السلة');
+            return;
+        }
+        setManualProductDraft({ productId: product.id, count: '', meters: '' });
+    };
+
+    const clearManualProduct = () => {
+        setManualProductDraft(null);
+        manualSearchInput.current?.focus();
+    };
+
+    const addProductToManualOrder = () => {
+        if (!selectedManualProduct || !manualProductDraft || manualBusy.current || priceEditTarget) return;
         const agent = agents.find((u: any) => u.id === manualOrderAgentId);
         if (!agent || !agent.agentDetails) { toast.error('يرجى اختيار الوكيل أولاً لتحديد الأسعار'); return; }
 
-        const exists = manualOrderItems.find(i => i.productId === p.id);
-        if (exists) { toast.info('المنتج موجود بالفعل في السلة'); return; }
+        const p = selectedManualProduct;
+        const quantityCartons = manualQuantityValue(manualProductDraft.count);
+        const quantityMeters = selectedManualProductUsesMeters ? manualQuantityValue(manualProductDraft.meters) : 0;
+        try {
+            validateProductQuantities(p, db.categories, quantityCartons, quantityMeters);
+        } catch (error) {
+            if (error instanceof Error) toast.error(error.message);
+            return;
+        }
+        if (quantityCartons + quantityMeters <= 0) { toast.error('أدخل كمية أكبر من صفر'); return; }
 
         const prices = getAdjustedProductPrices(p, agent.agentDetails);
         const newItem = {
@@ -523,16 +603,17 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
             productId: p.id,
             productCode: p.code, productName: p.name, productPaintType: p.paintType, ...snapshotProductUnits(p),
             productDimensions: p.dimensions,
-            quantityCartons: 1,
-            quantityMeters: 0,
+            quantityCartons,
+            quantityMeters,
             unitPriceCarton: prices.pricePerCarton,
             unitPriceMeter: prices.pricePerMeter,
-            totalPrice: prices.pricePerCarton,
+            totalPrice: calculateLineTotal(quantityCartons, prices.pricePerCarton, quantityMeters, prices.pricePerMeter),
             priceAdjustmentNote: prices.increasePercent > 0 ? `زيادة ${prices.increasePercent}%` : undefined,
             isSpecialRequest: false
         };
-        setManualOrderItems(prev => [...prev, newItem]);
+        setManualOrderItems(prev => prev.some(item => String(item.productId) === String(p.id)) ? prev : [...prev, newItem]);
         setManualOrderSearch('');
+        clearManualProduct();
     };
 
     const { subTotal: manualSubtotal, total: manualFinalTotal } = useMemo(
@@ -540,18 +621,37 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
         [manualOrderItems, manualDiscount, manualDiscountType]
     );
 
+    const updateManualQuantity = (id: OrderItem['id'], field: 'quantityCartons' | 'quantityMeters', value: number) => {
+        setManualOrderItems(items => items.map(item => {
+            if (item.id !== id) return item;
+            const updated = { ...item, [field]: Math.max(0, value) };
+            updated.totalPrice = calculateLineTotal(updated.quantityCartons, item.unitPriceCarton, updated.quantityMeters, item.unitPriceMeter);
+            return updated;
+        }));
+    };
+
     const handleCreateManualOrder = async () => {
-        if (manualBusy.current || priceEditTarget) return;
+        if (manualBusy.current || priceEditTarget || selectedManualProduct) return;
         if (manualOrderAgentId === 'ALL') { toast.error('يرجى تحديد الوكيل'); return; }
         if (manualOrderItems.length === 0) { toast.error('السلة فارغة'); return; }
-        manualBusy.current = true; setIsManualSaving(true);
         try {
-            // 1. Create Base Order
+            for (const item of manualOrderItems) {
+                const { quantityCartons, quantityMeters, productId, isSpecialRequest } = item;
+                if (!Number.isFinite(quantityCartons + quantityMeters) || quantityCartons + quantityMeters <= 0) {
+                    throw new Error('أدخل كمية أكبر من صفر لكل مادة في السلة');
+                }
+                if (isSpecialRequest) continue;
+                const product = products.find((p: Product) => String(p.id) === String(productId));
+                if (!product) throw new Error(`المنتج غير موجود: ${item.productCode}`);
+                validateProductQuantities(product, db.categories, quantityCartons, quantityMeters);
+            }
+            manualBusy.current = true;
+            setIsManualSaving(true);
             const itemsPayload = manualOrderItems.map(i => ({
                 productId: i.productId,
                 paintColor: i.paintColor,
-                    productSaleMode: i.productSaleMode,
                 productMetersPerCarton: i.productMetersPerCarton,
+                productSaleMode: i.productSaleMode,
                 qMeters: i.quantityMeters,
                 qCartons: i.quantityCartons,
                 isSpecial: i.isSpecialRequest,
@@ -566,6 +666,8 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
             setManualOrderModal(false);
             setManualOrderItems([]);
             setManualOrderAgentId('ALL');
+            setManualProductDraft(null);
+            setManualOrderSearch('');
         } catch (err: any) { toast.error(err.message); } finally { manualBusy.current = false; setIsManualSaving(false); }
     };
 
@@ -1141,16 +1243,16 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
             {/* --- MANUAL ORDER MODAL --- */}
             {manualOrderModal && (
                 <div className="fixed inset-0 bg-[#0e3c63]/40 backdrop-blur-md z-[300] flex items-center justify-center p-4 !mt-0">
-                    <div className="bg-white rounded-[2.5rem] w-full max-w-6xl shadow-2xl overflow-hidden flex flex-col h-[90vh] border border-white/20">
+                    <div role="dialog" aria-modal="true" aria-labelledby="manual-order-title" className="bg-white rounded-[2.5rem] w-full max-w-6xl shadow-2xl overflow-hidden flex flex-col h-[90dvh] border border-white/20">
                         <div className="p-6 bg-gradient-to-br from-[#0e3c63] to-[#1a4d7a] text-white flex justify-between items-center shrink-0">
                             <div className="flex items-center gap-4">
                                 <div className="p-3 bg-white/10 rounded-2xl shadow-inner"><Plus size={24} /></div>
                                 <div>
-                                    <h3 className="font-black text-xl">إنشاء طلب يدوي جديد</h3>
+                                    <h3 id="manual-order-title" className="font-black text-xl">إنشاء طلب يدوي جديد</h3>
                                     <p className="text-blue-200 text-[10px] font-bold opacity-70 uppercase tracking-widest">Manual Order Entry</p>
                                 </div>
                             </div>
-                            <button onClick={() => { setPriceEditTarget(null); setManualOrderModal(false); setManualOrderItems([]); setManualOrderAgentId('ALL'); }} className="bg-white/10 hover:bg-red-500 p-3 rounded-2xl transition-all shadow-inner"><X size={20} /></button>
+                            <button type="button" aria-label="إغلاق إنشاء الطلب" onClick={() => { setPriceEditTarget(null); setManualProductDraft(null); setManualOrderSearch(''); setManualOrderModal(false); setManualOrderItems([]); setManualOrderAgentId('ALL'); }} className="bg-white/10 hover:bg-red-500 p-3 rounded-2xl transition-all shadow-inner"><X size={20} /></button>
                         </div>
 
                         <div className="flex-1 overflow-y-auto custom-scrollbar p-6 bg-gray-50/30">
@@ -1159,35 +1261,67 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                     {/* Agent Selection */}
                                     <div className="bg-white p-6 rounded-[2rem] border border-gray-100 shadow-sm">
                                         <h4 className="text-xs font-black text-gray-400 uppercase tracking-widest mb-3 px-1">تحديد الوكيل (العميل)</h4>
-                                        <UserSelector users={agents} selectedUserId={manualOrderAgentId} onChange={(id) => { setPriceEditTarget(null); setManualOrderAgentId(id); setManualOrderItems([]); }} placeholder="ابحث واختر الوكيل..." />
+                                        <UserSelector users={agents} selectedUserId={manualOrderAgentId} onChange={(id) => { setPriceEditTarget(null); setManualProductDraft(null); setManualOrderAgentId(id); setManualOrderItems([]); }} placeholder="ابحث واختر الوكيل..." />
                                     </div>
 
                                     {/* Product Adder */}
-                                    <div className={`bg-white p-6 rounded-[2rem] border border-blue-100 shadow-md space-y-5 transition-all ${manualOrderAgentId === 'ALL' ? 'opacity-50 pointer-events-none grayscale' : ''}`}>
+                                    <fieldset disabled={manualOrderAgentId === 'ALL' || isManualSaving || Boolean(priceEditTarget)} className="min-w-0 bg-white p-3 sm:p-6 rounded-[2rem] border border-blue-100 shadow-md space-y-5 transition-all disabled:opacity-50">
                                         <h4 className="font-black text-base text-gray-800 flex items-center gap-3 border-b pb-4"><Plus size={20} className="text-[#0e3c63]" /> إضافة مواد للسلة</h4>
-                                        <div className="flex gap-3">
+                                        <div className="flex flex-wrap gap-2 sm:gap-3">
                                             <div className="grid grid-cols-3 gap-3 bg-gray-100 p-1.5 rounded-2xl border border-gray-200 flex-1">
-                                                <button onClick={() => setManualOrderSearchType('STYROFOAM')} className={`py-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 ${manualOrderSearchType === 'STYROFOAM' ? 'bg-white text-[#0e3c63] shadow-sm' : 'text-gray-400'}`}><Box size={16} /> فلين</button>
-                                                <button onClick={() => setManualOrderSearchType('ADHESIVE')} className={`py-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 ${manualOrderSearchType === 'ADHESIVE' ? 'bg-white text-purple-600 shadow-sm' : 'text-gray-400'}`}><Layers size={16} /> لاصق</button>
-                                                <button onClick={() => setManualOrderSearchType('PAINT')} className={`py-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 ${manualOrderSearchType === 'PAINT' ? 'bg-white text-purple-600 shadow-sm' : 'text-gray-400'}`}><Layers size={16} /> أصباغ</button>
+                                                <button type="button" onClick={() => { setManualProductDraft(null); setManualOrderSearchType('STYROFOAM'); }} className={`py-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1 sm:gap-2 ${manualOrderSearchType === 'STYROFOAM' ? 'bg-white text-[#0e3c63] shadow-sm' : 'text-gray-400'}`}><Box size={16} /> فلين</button>
+                                                <button type="button" onClick={() => { setManualProductDraft(null); setManualOrderSearchType('ADHESIVE'); }} className={`py-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1 sm:gap-2 ${manualOrderSearchType === 'ADHESIVE' ? 'bg-white text-purple-600 shadow-sm' : 'text-gray-400'}`}><Layers size={16} /> لاصق</button>
+                                                <button type="button" onClick={() => { setManualProductDraft(null); setManualOrderSearchType('PAINT'); }} className={`py-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1 sm:gap-2 ${manualOrderSearchType === 'PAINT' ? 'bg-white text-purple-600 shadow-sm' : 'text-gray-400'}`}><Layers size={16} /> أصباغ</button>
                                             </div>
-                                            <button disabled={Boolean(priceEditTarget) || isManualSaving} onClick={() => setSpecialEditor({ scope: 'manual' })} className="px-6 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-black text-xs flex flex-col items-center justify-center shadow-lg gap-1 transition-all active:scale-95">
+                                            <button type="button" onClick={() => { setManualProductDraft(null); setSpecialEditor({ scope: 'manual' }); }} className="p-2 sm:px-6 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-black text-xs flex flex-col items-center justify-center shadow-lg gap-1 transition-all active:scale-95">
                                                 <Sparkles size={18} />
                                                 طلب خاص
                                             </button>
                                         </div>
-                                        <div className="relative"><input className="w-full h-14 pl-12 pr-6 bg-white border-2 border-gray-100 rounded-2xl text-base font-black focus:border-[#0e3c63] outline-none transition-all shadow-inner" placeholder="بحث بكود المنتج..." value={manualOrderSearch} onChange={e => setManualOrderSearch(e.target.value)} /><Search className="absolute left-5 top-1/2 -translate-y-1/2 text-gray-300" size={22} /></div>
-                                        {manualOrderSearch.trim() !== '' && (
+                                        <div className="relative"><input ref={manualSearchInput} className="w-full h-14 pl-12 pr-6 bg-white border-2 border-gray-100 rounded-2xl text-base font-black focus:border-[#0e3c63] outline-none transition-all shadow-inner" placeholder="بحث بكود المنتج..." value={manualOrderSearch} onChange={e => { setManualProductDraft(null); setManualOrderSearch(e.target.value); }} /><Search className="absolute left-5 top-1/2 -translate-y-1/2 text-gray-300" size={22} /></div>
+                                        {selectedManualProduct && manualProductDraft ? (
+                                            <form
+                                                aria-label="كمية المنتج"
+                                                onSubmit={event => { event.preventDefault(); addProductToManualOrder(); }}
+                                                onKeyDown={event => { if (event.key === 'Escape') clearManualProduct(); }}
+                                                className="space-y-3 rounded-2xl border border-blue-100 bg-slate-50 p-3 sm:p-4"
+                                            >
+                                                <div className="flex flex-wrap items-baseline justify-between gap-1">
+                                                    <p className="min-w-0 wrap-anywhere font-black text-[#0e3c63]">{selectedManualProduct.name || selectedManualProduct.code}</p>
+                                                    <bdi className="min-w-0 wrap-anywhere text-xs font-bold text-slate-600">{selectedManualProduct.code} · {selectedManualProduct.dimensions}</bdi>
+                                                </div>
+                                                <div className={`grid gap-3 ${selectedManualProductUsesMeters ? 'grid-cols-2' : ''}`}>
+                                                    <ManualQuantityField
+                                                        label={t(manualQuantityLabels[getProductUnit(selectedManualProduct, db.categories)])}
+                                                        icon={Box} autoFocus whole={isPieceProduct(selectedManualProduct)}
+                                                        value={manualProductDraft.count}
+                                                        onChange={count => setManualProductDraft({ ...manualProductDraft, count })}
+                                                    />
+                                                    {selectedManualProductUsesMeters && (
+                                                        <ManualQuantityField
+                                                            label={t(extraMetersLabel)} icon={Ruler}
+                                                            value={manualProductDraft.meters}
+                                                            onChange={meters => setManualProductDraft({ ...manualProductDraft, meters })}
+                                                        />
+                                                    )}
+                                                </div>
+                                                <div className="flex flex-wrap gap-2">
+                                                    <Button type="submit" className="max-sm:px-2 max-sm:text-xs whitespace-nowrap" disabled={!(manualQuantityValue(manualProductDraft.count) > 0 || manualQuantityValue(manualProductDraft.meters) > 0)}><Plus size={16} /> إضافة للسلة</Button>
+                                                    <Button type="button" variant="secondary" className="max-sm:px-2 max-sm:text-xs whitespace-nowrap" onClick={clearManualProduct}>إلغاء الاختيار</Button>
+                                                </div>
+                                            </form>
+                                        ) : manualOrderSearch.trim() !== '' && (
                                             <div className="max-h-[220px] overflow-y-auto custom-scrollbar space-y-1.5 py-2">
-                                                {productsForManual.map((p: any) => (
-                                                    <button key={p.id} onClick={() => addProductToManualOrder(p)} className="w-full p-4 bg-white hover:bg-blue-50 border-2 border-gray-50 rounded-2xl flex justify-between items-center transition-all group shadow-sm">
+                                                {productsForManual.length === 0 && <p className="p-2 text-sm font-bold text-gray-500">لا توجد منتجات مطابقة</p>}
+                                                {productsForManual.map((p: Product) => (
+                                                    <button type="button" key={p.id} onClick={() => selectManualProduct(p)} className="w-full p-4 bg-white hover:bg-blue-50 border-2 border-gray-50 rounded-2xl flex justify-between items-center transition-all group shadow-sm">
                                                         <div className="flex flex-col text-right"><span className="font-mono font-black text-gray-700 text-lg">{p.name || p.code}</span><span className="text-[10px] text-gray-400 font-bold">{p.dimensions}</span></div>
                                                         <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-all shadow-sm"><Plus size={18} /></div>
                                                     </button>
                                                 ))}
                                             </div>
                                         )}
-                                    </div>
+                                    </fieldset>
 
                                     {/* Items Table */}
                                     <div className="space-y-3">
@@ -1238,37 +1372,24 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                         <div className={`w-full overflow-x-auto custom-scrollbar p-2 rounded-2xl border ${item.isSpecialRequest ? 'bg-white border-amber-100 shadow-sm' : 'bg-slate-50 border-slate-200'}`}>
                                                             <div className="flex min-w-max justify-center gap-2 items-end">
                                                             <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-                                                                <label className="text-[9px] font-black text-gray-400 block mb-1 uppercase">{item.isSpecialRequest ? getSpecialRequestUnit(item.specialRequestDetails) : itemUnit}</label>
-                                                                {item.isSpecialRequest ? <div className="w-20 py-2 font-black text-lg">{item.quantityCartons}</div> : (<input
-                                                                    type="number"
-                                                                    min="1"
-                                                                    className="w-24 h-10 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus:border-[#0e3c63] outline-none shadow-sm"
+                                                                <label className="text-[9px] font-black text-gray-500 block mb-1 uppercase">{item.isSpecialRequest ? getSpecialRequestUnit(item.specialRequestDetails) : t(manualQuantityLabels[itemUnit])}</label>
+                                                                {item.isSpecialRequest ? <div className="w-20 py-2 font-black text-lg">{item.quantityCartons}</div> : (<ManualQuantityInput
+                                                                    whole={isPieceProduct(product, item.productSaleMode)}
+                                                                    label={t(manualQuantityLabels[itemUnit])}
+                                                                    className="w-24 h-10 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus-visible:outline-2 focus-visible:outline-[#0e3c63] shadow-sm"
                                                                     value={item.quantityCartons}
-                                                                    onChange={(e) => {
-                                                                        const val = Math.max(0, Number(e.target.value));
-                                                                        const n = [...manualOrderItems];
-                                                                        n[idx].quantityCartons = val;
-                                                                        n[idx].totalPrice = (val * n[idx].unitPriceCarton) + (n[idx].quantityMeters * (n[idx].unitPriceMeter || 0));
-                                                                        setManualOrderItems(n);
-                                                                    }}
+                                                                    onChange={text => updateManualQuantity(item.id, 'quantityCartons', manualQuantityValue(text))}
                                                                 />)}
                                                             </div>
 
                                                             {!isAdhesive && !item.isSpecialRequest && (
                                                                 <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-                                                                    <label className="text-[9px] font-black text-gray-400 block mb-1 uppercase">أمتار</label>
-                                                                    <input
-                                                                        type="number"
-                                                                        min="0"
-                                                                        className="w-24 h-10 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus:border-[#0e3c63] outline-none shadow-sm"
+                                                                    <label className="text-[9px] font-black text-gray-500 block mb-1 uppercase">{t(extraMetersLabel)}</label>
+                                                                    <ManualQuantityInput
+                                                                        label={t(extraMetersLabel)}
+                                                                        className="w-24 h-10 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus-visible:outline-2 focus-visible:outline-[#0e3c63] shadow-sm"
                                                                         value={item.quantityMeters}
-                                                                        onChange={(e) => {
-                                                                            const val = Math.max(0, Number(e.target.value));
-                                                                            const n = [...manualOrderItems];
-                                                                            n[idx].quantityMeters = val;
-                                                                            n[idx].totalPrice = (n[idx].quantityCartons * n[idx].unitPriceCarton) + (val * n[idx].unitPriceMeter || 0);
-                                                                            setManualOrderItems(n);
-                                                                        }}
+                                                                        onChange={text => updateManualQuantity(item.id, 'quantityMeters', manualQuantityValue(text))}
                                                                     />
                                                                 </div>
                                                             )}
@@ -1353,7 +1474,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                             </div>
                                             <div className="space-y-4 p-5 rounded-3xl bg-white/5 border border-white/10 relative overflow-hidden"><div className="absolute top-0 right-0 p-2 opacity-10"><Tag size={40} /></div><label className="block text-[10px] font-black text-amber-300 uppercase tracking-widest flex items-center gap-2"><Percent size={14} /> خصم إضافي</label><div className="flex gap-2"><div className="flex-1 relative"><input type="number" value={manualDiscount} onChange={e => setManualDiscount(Math.max(0, Number(e.target.value)))} className="w-full h-12 bg-white/10 border border-white/10 rounded-xl px-4 font-black font-mono text-white outline-none focus:bg-white/20" placeholder="0" /><span className="absolute left-3 top-1/2 -translate-y-1/2 text-white/30 text-xs font-black">{manualDiscountType === 'PERCENT' ? '%' : '$'}</span></div><div className="flex bg-white/5 rounded-xl p-1 border border-white/10"><button type="button" onClick={() => setManualDiscountType('FIXED')} className={`px-3 rounded-lg text-[10px] font-black transition-all ${manualDiscountType === 'FIXED' ? 'bg-white text-[#0e3c63]' : 'text-blue-200'}`}>مبلغ</button><button type="button" onClick={() => setManualDiscountType('PERCENT')} className={`px-3 rounded-lg text-[10px] font-black transition-all ${manualDiscountType === 'PERCENT' ? 'bg-white text-[#0e3c63]' : 'text-blue-200'}`}>%</button></div></div></div>
                                             <div className="bg-emerald-400/10 p-5 rounded-2xl border border-emerald-400/20 text-center"><p className="text-emerald-400 text-[10px] font-black uppercase tracking-widest mb-1">الصافي النهائي</p><h2 className="text-4xl font-black font-mono text-emerald-400 tracking-tighter">${manualFinalTotal.toLocaleString()}</h2></div>
-                                            <Button disabled={isManualSaving || Boolean(priceEditTarget)} onClick={handleCreateManualOrder} className="w-full h-16 bg-emerald-500 hover:bg-emerald-600 text-white text-lg font-black rounded-2xl shadow-xl transition-all group flex items-center justify-center gap-3"><Save size={22} /> إنشاء الطلب</Button>
+                                            <Button disabled={isManualSaving || Boolean(priceEditTarget) || Boolean(selectedManualProduct)} onClick={handleCreateManualOrder} className="w-full h-16 bg-emerald-500 hover:bg-emerald-600 text-white text-lg font-black rounded-2xl shadow-xl transition-all group flex items-center justify-center gap-3"><Save size={22} /> إنشاء الطلب</Button>
                                         </div>
                                     </div>
                                 </div>

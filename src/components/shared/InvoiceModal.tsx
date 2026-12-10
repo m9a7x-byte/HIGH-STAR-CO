@@ -1,12 +1,13 @@
 import { getProductUnit, isUnitPricedProduct } from '../../lib/productFamilies';
 import { useTranslation } from 'react-i18next';
 
-import React, { useState, useEffect } from 'react';
-import { Package, X, Printer, Sparkles, MessageSquare, Truck } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Download, Package, X, Printer, Sparkles, MessageSquare, Truck } from 'lucide-react';
 import { Button } from '../ui';
 import { Order } from '../../types';
 import { db } from '../../lib/db';
 import { sortOrderItemsByProductCode } from '../../lib/orderItems';
+import { roundMoney } from '../../lib/orderMoney';
 import { getSpecialRequestMeasurements, getSpecialRequestTitle, getSpecialRequestUnit } from '../../lib/specialRequests';
 import { getRequiredVehicles, getShippingLoad, getVehicleFillPercentage, getVehicleOptions } from '../../lib/shipping';
 import { createPortal, flushSync } from 'react-dom';
@@ -16,6 +17,7 @@ interface InvoiceModalProps {
     onClose: () => void;
     onNavigateToOrder?: (orderId: number) => void;
     allowPrint?: boolean;
+    allowPdfExport?: boolean;
     respectPrintSetting?: boolean;
 }
 
@@ -29,12 +31,15 @@ const quantityUnitKeys = {
     متر: 'invoice.unit_meter'
 } as const;
 
-export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSetting = true }: InvoiceModalProps) => {
+export const InvoiceModal = ({ order, onClose, allowPrint = true, allowPdfExport = false, respectPrintSetting = true }: InvoiceModalProps) => {
     const { t, i18n } = useTranslation();
 
     const systemConfigs = db.vehicleConfig;
 
     const [printMode, setPrintMode] = useState<'normal' | 'no-price'>('normal');
+    const [exportingPdf, setExportingPdf] = useState(false);
+    const [pdfExportFailed, setPdfExportFailed] = useState(false);
+    const invoiceRef = useRef<HTMLDivElement>(null);
     const canShowPrintButtons = allowPrint && (!respectPrintSetting || systemConfigs.enablePrint);
 
     useEffect(() => {
@@ -46,6 +51,21 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
     const handlePrint = (mode: 'normal' | 'no-price' = 'normal') => {
         flushSync(() => setPrintMode(mode));
         window.print();
+    };
+
+    const handlePdfExport = async () => {
+        if (exportingPdf || !invoiceRef.current) return;
+        const invoice = invoiceRef.current;
+        setExportingPdf(true);
+        setPdfExportFailed(false);
+        try {
+            const { exportInvoicePdf } = await import('../../lib/invoicePdf');
+            await exportInvoicePdf(invoice, String(order.id));
+        } catch {
+            setPdfExportFailed(true);
+        } finally {
+            setExportingPdf(false);
+        }
     };
 
     if (!order) return null;
@@ -70,9 +90,14 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
         const metersPerCarton = item.isSpecialRequest ? special.metersPerCarton : Number(item.productMetersPerCarton ?? product?.metersPerCarton ?? 0);
         const cartonMeters = item.isSpecialRequest ? special.cartonMeters : (isUnitPriced ? 0 : quantity * metersPerCarton);
         const looseMeters = item.isSpecialRequest ? special.looseMeters : (isUnitPriced ? 0 : Number(item.quantityMeters || 0));
-        const unitPriceMeter = metersPerCarton > 0 ? item.unitPriceCarton / metersPerCarton : item.unitPriceMeter || 0;
+        const cartonMeterPrice = metersPerCarton > 0 ? item.unitPriceCarton / metersPerCarton : undefined;
+        const unitPriceMeter = looseMeters > 0
+            ? item.unitPriceMeter ?? cartonMeterPrice ?? 0
+            : cartonMeterPrice ?? item.unitPriceMeter ?? 0;
+        const showCartonPrice = !isUnitPriced && quantity > 0 &&
+            (cartonMeterPrice === undefined || roundMoney(item.unitPriceCarton) !== roundMoney(roundMoney(unitPriceMeter) * metersPerCarton));
 
-        return { item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, unitPriceMeter, equivalentCartons: special.equivalentCartons };
+        return { item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, unitPriceMeter, showCartonPrice, equivalentCartons: special.equivalentCartons };
     });
     const unitTotals: Record<keyof typeof quantityUnitKeys, number> = { كارتون: 0, قطعة: 0, كيس: 0, سطلة: 0, وحدة: 0, متر: 0 };
     let cartonMetersTotal = 0;
@@ -127,25 +152,7 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
         { label: 'invoice.shipping_unspecified', quantity: shipping.unclassified, unit: 'invoice.unit_custom' }
     ].filter(line => line.quantity > 0);
 
-    return createPortal(
-        <>
-            <style>
-                {`
-                @media print {
-                    @page {
-                        size: A4 portrait;
-                        margin: 12mm 10mm;
-                    }
-                    html, body {
-                        width: auto !important;
-                        height: auto !important;
-                        min-height: 0 !important;
-                        margin: 0 !important;
-                        padding: 0 !important;
-                        overflow: visible !important;
-                        background: white !important;
-                    }
-                    body > :not(#invoice-modal):not(style) { display: none !important; }
+    const paperStyles = `
                     #invoice-modal, #invoice-modal * {
                         visibility: visible;
                         box-sizing: border-box;
@@ -249,10 +256,38 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                     #invoice-modal.print-no-price .invoice-table th:nth-child(5) { width: 12%; }
                     #invoice-modal.print-no-price .invoice-table th:nth-child(6) { width: 13%; }
                     #invoice-modal.print-no-price .invoice-table th:nth-child(7) { width: 13%; }
+    `;
+
+    return createPortal(
+        <>
+            <style>
+                {`
+                @media print {
+                    @page {
+                        size: A4 portrait;
+                        margin: 12mm 10mm;
+                    }
+                    html, body {
+                        width: auto !important;
+                        height: auto !important;
+                        min-height: 0 !important;
+                        margin: 0 !important;
+                        padding: 0 !important;
+                        overflow: visible !important;
+                        background: white !important;
+                    }
+                    body > :not(#invoice-modal):not(style) { display: none !important; }
+                    ${paperStyles}
+                }
+                @media screen {
+                    ${paperStyles.replaceAll('#invoice-modal', '#invoice-pdf')}
+                    #invoice-pdf .invoice-table { min-width: 0; }
+                    #invoice-pdf .invoice-heading { border-color: #111827; }
+                    #invoice-pdf .invoice-table tfoot tr:last-child { color: #111827; }
                 }
                 `}
             </style>
-            <div id="invoice-modal" className={`fixed inset-0 z-[999] bg-black/60 flex items-center justify-center p-2 sm:p-4 backdrop-blur-sm animate-fade-in print:animate-none print:p-0 print:static print:bg-white print:block print:h-auto print:overflow-visible ${printMode === 'no-price' ? 'print-no-price' : ''}`}>
+            <div id="invoice-modal" ref={invoiceRef} className={`fixed inset-0 z-[999] bg-black/60 flex items-center justify-center p-2 sm:p-4 backdrop-blur-sm animate-fade-in print:animate-none print:p-0 print:static print:bg-white print:block print:h-auto print:overflow-visible ${printMode === 'no-price' ? 'print-no-price' : ''}`}>
                 <div className="invoice-dialog bg-white w-full max-w-5xl rounded-2xl sm:rounded-[2rem] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] print:max-h-none print:h-auto print:shadow-none print:rounded-none print:w-full print:block print:relative print:overflow-visible">
 
                     {/* Letterhead remains in document flow to avoid covering invoice rows. */}
@@ -272,7 +307,7 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                 <p className="text-blue-200 text-[10px] font-bold uppercase tracking-widest">{t('invoice.preview_subtitle')}</p>
                             </div>
                         </div>
-                        <button type="button" aria-label={t('invoice.close')} onClick={onClose} className="bg-white/10 hover:bg-red-500 p-2.5 rounded-xl transition-all">
+                        <button type="button" aria-label={t('invoice.close')} onClick={onClose} disabled={exportingPdf} className="bg-white/10 hover:bg-red-500 p-2.5 rounded-xl transition-all disabled:opacity-50">
                             <X size={20} />
                         </button>
                     </div>
@@ -431,7 +466,7 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-gray-100 print:divide-gray-400">
-                                    {invoiceLines.map(({ item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, unitPriceMeter, equivalentCartons }, index) => (
+                                    {invoiceLines.map(({ item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, unitPriceMeter, showCartonPrice, equivalentCartons }, index) => (
                                         <React.Fragment key={item.id}>
                                             <tr className={`text-sm print:text-[11px] ${item.isSpecialRequest ? 'bg-amber-50 print:bg-white' : ''}`}>
                                                 <td className="p-3 print:p-1.5 text-center font-mono font-bold text-gray-400 print:text-black border-l print:border-gray-300">
@@ -472,8 +507,13 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                                                 <td className="p-3 print:p-1.5 text-center font-mono price-col">
                                                     {isUnitPriced ? (
                                                         item.unitPriceCarton > 0 ? `$${item.unitPriceCarton}` : <span className="text-xs text-amber-600 font-black">{t('invoice.pending_pricing')}</span>
-                                                    ) : (
+                                                    ) : (metersPerCarton > 0 || looseMeters > 0 || !showCartonPrice) && (
                                                         unitPriceMeter > 0 ? `$${unitPriceMeter % 1 === 0 ? unitPriceMeter : unitPriceMeter.toFixed(2)}` : <span className="text-xs text-amber-600 font-black">{t('invoice.pending_pricing')}</span>
+                                                    )}
+                                                    {showCartonPrice && (
+                                                        <span className="block text-[10px] font-bold text-slate-600">
+                                                            {t('orders.price_per_carton')} <bdi dir="ltr">${formatAmount(item.unitPriceCarton)}</bdi>
+                                                        </span>
                                                     )}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-left font-mono font-black price-col">
@@ -511,13 +551,20 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, respectPrintSe
                     )}
 
                     <div className="p-3 sm:p-6 border-t bg-gray-50 flex flex-wrap justify-end gap-2 sm:gap-3 shrink-0 print:hidden">
-                        <Button onClick={onClose} variant="secondary" className="max-sm:px-2 text-xs sm:text-base sm:px-8 rounded-xl font-bold">{t('invoice.close')}</Button>
+                        {pdfExportFailed && <p role="alert" className="basis-full text-sm font-bold text-red-700">{t('invoice.pdf_export_failed')}</p>}
+                        <Button onClick={onClose} disabled={exportingPdf} variant="secondary" className={`max-sm:px-2 text-xs sm:text-base sm:px-6 rounded-xl font-bold ${allowPdfExport && canShowPrintButtons ? 'max-sm:hidden' : ''}`}>{t('invoice.close')}</Button>
                         {canShowPrintButtons && (
                             <>
-                                <Button onClick={() => handlePrint('no-price')} className="max-sm:px-2 text-xs sm:text-base sm:px-8 bg-[#ff9800] hover:bg-[#e68a00] text-white rounded-xl font-black">
+                                <Button onClick={() => handlePrint('no-price')} disabled={exportingPdf} className="max-sm:px-2 text-xs sm:text-base sm:px-6 bg-[#ff9800] hover:bg-[#e68a00] text-white rounded-xl font-black">
                                     <Printer size={18} className="size-4 sm:size-[18px]" />{t('invoice.print_no_price')}</Button>
-                                <Button onClick={() => handlePrint('normal')} className="max-sm:px-2 text-xs sm:text-base sm:px-8 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl font-black">
+                                <Button onClick={() => handlePrint('normal')} disabled={exportingPdf} className="max-sm:px-2 text-xs sm:text-base sm:px-6 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl font-black">
                                     <Printer size={18} className="size-4 sm:size-[18px]" />{t('invoice.print_a4')}</Button>
+                                {allowPdfExport && (
+                                    <Button onClick={handlePdfExport} disabled={exportingPdf} className="max-sm:px-2 text-xs sm:text-base sm:px-6 bg-[#0e3c63] hover:bg-[#164e79] text-white rounded-xl font-black">
+                                        <Download size={18} className="size-4 sm:size-[18px]" />
+                                        {exportingPdf ? t('invoice.pdf_exporting') : t('invoice.export_pdf')}
+                                    </Button>
+                                )}
                             </>
                         )}
                     </div>

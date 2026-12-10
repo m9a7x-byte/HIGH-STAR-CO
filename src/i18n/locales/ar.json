@@ -361,6 +361,7 @@
                    "price_per_meter":  "سعر المتر",
                    "product_desc":  "وصف المنتج...",
                    "qty_label":  "الكمية",
+                   "piece_quantity": "عدد القطع",
                    "price_dollar_label":  "السعر ($)",
                    "total_label":  "الإجمالي",
                    "carton_price_total":  "المبلغ الإجمالي",
@@ -3780,6 +3781,9 @@
                     "close":  "إغلاق",
                     "print_no_price":  "طباعة بدون سعر",
                     "print_a4":  "طباعة A4",
+                    "export_pdf": "تصدير PDF",
+                    "pdf_exporting": "جاري تصدير PDF…",
+                    "pdf_export_failed": "تعذّر تصدير الفاتورة. حاول مرة أخرى.",
                     "invoice_title":  "تفاصيل الفاتورة"
                 },
     "datepicker":  {

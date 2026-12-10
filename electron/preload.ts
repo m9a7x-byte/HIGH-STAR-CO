@@ -9,5 +9,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
     downloadUpdate: () => ipcRenderer.invoke('download-update'),
     quitAndInstall: () => ipcRenderer.invoke('quit-and-install'),
-    getVersion: () => ipcRenderer.invoke('get-app-version')
+    getVersion: () => ipcRenderer.invoke('get-app-version'),
+    saveInvoicePdf: (orderId: string, pdf: ArrayBuffer) => ipcRenderer.invoke('save-invoice-pdf', orderId, pdf)
 });

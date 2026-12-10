@@ -175,7 +175,7 @@ export const AdminDashboard = ({ activeTab, setActiveTab }: AdminDashboardProps)
 
     return (
         <div className="pb-20">
-            {viewingOrder && <InvoiceModal order={viewingOrder} onClose={() => setViewingOrder(null)} allowPrint={true} respectPrintSetting={false} />}
+            {viewingOrder && <InvoiceModal order={viewingOrder} onClose={() => setViewingOrder(null)} allowPrint allowPdfExport respectPrintSetting={false} />}
 
             {/* Global Confirmation Dialogs */}
             {(confirmStatus || settingsConfirm || deleteOrderConfirm) && (

@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { PGlite } from '@electric-sql/pglite';
 import * as money from '../src/lib/orderMoney.ts';
 import * as movements from '../src/lib/agentMovements.ts';
+import * as productFamilies from '../src/lib/productFamilies.ts';
+import * as pricing from '../src/lib/pricing.ts';
 
 function service({ status = 'active', deleted_at = null, failSave = false } = {}) {
   const calls = []; let written = false;
@@ -26,7 +29,7 @@ function service({ status = 'active', deleted_at = null, failSave = false } = {}
   const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
   const enums = new Proxy({}, { get: (_, key) => key });
   const deps = { './supabase': { supabase }, '../types': { UserRole: enums, ProductionStatus: enums, PaymentStatus: enums }, './orderMoney': money, './agentMovements': movements,
-    './factoryMaterials': { legacyFactoryMaterials: [] }, './productFamilies': { snapshotProductUnits: () => ({}), normalizePaintColor: s => s, isPieceProduct: () => false } };
+    './factoryMaterials': { legacyFactoryMaterials: [] }, './productFamilies': productFamilies, './pricing': pricing };
   const exports = {}; new Function('require', 'exports', outputText)(name => deps[name] || {}, exports);
   const db = exports.db; db.users = [user]; db.notify = () => {}; db.init = async () => {}; db.logActivity = async () => {}; db.generateUUID = () => 'session'; db.mapOrder = o => ({ ...o });
   db.fetchUsers = async () => { calls.push('fetchUsers'); db.users = [user]; };
@@ -83,4 +86,58 @@ test('manual requests insert final prices and discount once, without a second re
   assert.equal(calls[0].payload.total_amount, 36);
   assert.equal(calls[0].payload.sub_total_amount, 40);
   assert.equal(calls[0].payload.items[0].unitPriceCarton, 20);
+});
+
+test('manual orders preserve mixed foam quantities and prices through the database trigger', async () => {
+  const { db, calls, user } = service();
+  user.agentDetails.type = 'عادي';
+  db.categories = [{ name: 'فلين', type: 'STYROFOAM' }];
+  const item = (id, saleMode, metersPerCarton, pricePerCarton, pricePerMeter) => ({
+    id, code: `FOAM-${id}`, category: 'فلين', saleMode, metersPerCarton,
+    prices: { 'عادي': { pricePerCarton, pricePerMeter } }
+  });
+  db.products = [
+    item(1, 'PIECE', 0, 20, 0),
+    item(2, 'CARTON', 10, 24.04, 2.4),
+    item(3, 'CARTON', 10, 19, 2.75),
+    item(4, 'CARTON', 10, 20, 2)
+  ];
+  const foam = [
+    { productId: 1, qCartons: 4, qMeters: 0 },
+    { productId: 2, qCartons: 2, qMeters: 3.25 },
+    { productId: 3, qCartons: 0, qMeters: 2.5 },
+    { productId: 4, qCartons: 1, qMeters: 0 }
+  ];
+  const manualPricing = { discountValue: 0, discountType: 'FIXED', items: db.products.map(product => ({
+    unitPriceCarton: product.prices['عادي'].pricePerCarton, unitPriceMeter: product.prices['عادي'].pricePerMeter
+  })) };
+  for (const invalidPiece of [{ ...foam[0], qCartons: 2.5 }, { ...foam[0], qMeters: 1 }]) {
+    await assert.rejects(db.createOrder(user.id, [invalidPiece, ...foam.slice(1)], 0, true, 'Test', user.id, manualPricing));
+  }
+  assert.equal(calls.length, 0);
+  await db.createOrder(user.id, foam, 0, true, 'Test', user.id, manualPricing);
+  const [{ payload }] = calls;
+  assert.equal(payload.total_amount, 162.76);
+
+  const sql = new PGlite();
+  try {
+    await sql.exec(`CREATE ROLE anon; CREATE ROLE authenticated; CREATE SCHEMA private;
+      CREATE TABLE products(id bigint PRIMARY KEY, meters_per_carton numeric, prices jsonb);
+      CREATE TABLE orders(id bigint PRIMARY KEY, items jsonb, total_amount numeric);`);
+    await sql.exec(readFileSync(new URL('../supabase/migrations/20261108123547_add_foam_piece_sale_mode.sql', import.meta.url), 'utf8'));
+    for (const product of db.products) {
+      await sql.query('INSERT INTO products VALUES ($1,$2,$3,$4)', [product.id, product.metersPerCarton, product.prices, product.saleMode]);
+    }
+    await sql.query('INSERT INTO orders VALUES (1,$1,$2)', [JSON.stringify(payload.items), payload.total_amount]);
+    const [{ items, amount }] = (await sql.query('SELECT items,total_amount::float8 AS amount FROM orders WHERE id = 1')).rows;
+    assert.equal(amount, 162.76);
+    assert.deepEqual(items.map(i => [i.productSaleMode, i.productMetersPerCarton, i.quantityCartons, i.quantityMeters, i.unitPriceMeter, i.totalPrice]),
+      [['PIECE', 0, 4, 0, 0, 80], ['CARTON', 10, 2, 3.25, 2.4, 55.88], ['CARTON', 10, 0, 2.5, 2.75, 6.88], ['CARTON', 10, 1, 0, 2, 20]]);
+    await assert.rejects(sql.exec("UPDATE orders SET items=jsonb_set(items,'{0,quantityCartons}','4.5')"), /whole piece count/);
+    await assert.rejects(sql.exec("UPDATE orders SET items=jsonb_set(items,'{0,quantityMeters}','2')"), /whole piece count/);
+    await sql.exec("UPDATE products SET meters_per_carton=12 WHERE id=2; UPDATE orders SET items=jsonb_set(items,'{1,totalPrice}','50')");
+    assert.equal((await sql.query("SELECT items->1->>'productMetersPerCarton' AS meters FROM orders")).rows[0].meters, '10');
+  } finally {
+    await sql.close();
+  }
 });

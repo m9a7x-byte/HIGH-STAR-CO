@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import '../../src/i18n';
 import '../../src/index.css';
 import { db } from '../../src/lib/db';
+import { calculateOrderTotals } from '../../src/lib/orderMoney';
 import { ROLE_PERMISSIONS } from '../../src/lib/permissions';
 import { AdminDashboard } from '../../src/features/admin/AdminDashboard';
 import { AgentDashboard } from '../../src/features/agent/AgentDashboard';
@@ -25,6 +26,8 @@ import { ToastContainer } from '../../src/components/ui/ToastContainer';
 const pages = import.meta.glob('../../src/pages/*.tsx', { eager: true });
 const now = new Date().toISOString();
 const mobilePreview = new URLSearchParams(location.search).has('mobilePreview');
+const orderEntryPreview = new URLSearchParams(location.search).has('orderEntryPreview');
+if (orderEntryPreview) void import('../../src/assets/fonts/fonts.css');
 if (mobilePreview) {
   const fetchLocal = window.fetch.bind(window);
   window.fetch = (input, options) => input === 'https://api.ipify.org?format=json'
@@ -45,6 +48,13 @@ if (mobilePreview) {
 db.users = [admin, agent, { ...admin, id: 'fixture-staff', fullName: 'موظف اختبار', role: 'ADMIN', email: 'staff@example.invalid' }];
 db.categories = [{ id: 1, name: 'فلين', type: 'STYROFOAM', order: 1 }, { id: 2, name: 'أصباغ', type: 'PAINT', order: 2 }, { id: 3, name: 'لاصق', type: 'ADHESIVE', order: 3 }];
 db.products = db.categories.map((c, i) => ({ id: i + 1, code: `TEST-${i + 1}`, name: `منتج اختبار ${i + 1}`, category: c.name, dimensions: '10x10', isActive: true, pricePerCarton: 20, pricePerMeter: 2, metersPerCarton: 10, volumePerCarton: 0.1, saleMode: 'CARTON', inventory: 100, prices: { 'عادي': { pricePerCarton: 20, pricePerMeter: 2 }, VIP: { pricePerCarton: 18, pricePerMeter: 1.8 } } }));
+if (orderEntryPreview) db.products.push(
+  { ...db.products[0], id: 6, code: 'TEST-6', name: 'فلين بالقطعة', saleMode: 'PIECE', metersPerCarton: 0, pricePerMeter: 0,
+    prices: { 'عادي': { pricePerCarton: 20, pricePerMeter: 0 }, VIP: { pricePerCarton: 18, pricePerMeter: 0 } } },
+  { ...db.products[0], id: 7, code: 'TEST-7', name: 'فلين اختبار أمتار', pricePerCarton: 19, pricePerMeter: 2.75,
+    prices: { 'عادي': { pricePerCarton: 19, pricePerMeter: 2.75 }, VIP: { pricePerCarton: 18, pricePerMeter: 2.5 } } },
+  { ...db.products[0], id: 8, code: 'TEST-8', name: 'فلين اختبار كارتون' }
+);
 if (mobilePreview) {
   db.products[0].name = 'لوح فلين عازل';
   db.products.push(
@@ -104,6 +114,22 @@ for (const name of Object.getOwnPropertyNames(Object.getPrototypeOf(db))) {
   if (/^(add|update|delete|remove|create|save|set|send|verify|mark|upload|fetch|ensure|restore|login|logout|init)/.test(name)) db[name] = async (...args) => { window.__testCalls.push({ name, args }); return { id: 99, success: true, user: admin }; };
 }
 window.__fixtureDb = db;
+if (orderEntryPreview) {
+  db.createOrder = async (...args) => {
+    window.__testCalls.push({ name: 'createOrder', args });
+    const [agentId, , , , manualBy, , { items, discountValue, discountType }] = args;
+    const { subTotal, total } = calculateOrderTotals(items, discountValue, discountType);
+    const id = Math.max(0, ...db.orders.map(order => order.id)) + 1;
+    db.orders = [{
+      id, agentId, agentName: agent.fullName, agentProvince: agent.province,
+      items, subTotalAmount: subTotal, totalAmount: total, discountValue, discountType, paidAmount: 0,
+      productionStatus: 'PENDING_TRANSFER', paymentStatus: 'PENDING', paymentHistory: [],
+      createdAt: new Date().toISOString(), isManual: true, manualBy, totalVolume: 0
+    }, ...db.orders];
+    db.notify();
+    return id;
+  };
+}
 if (mobilePreview) {
   db.updateProfile = async (id, data) => {
     window.__testCalls.push({ name: 'updateProfile', args: [id, data] });

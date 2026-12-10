@@ -361,6 +361,7 @@
                    "price_per_meter":  "Price per Meter",
                    "product_desc":  "Product description...",
                    "qty_label":  "Quantity",
+                   "piece_quantity": "Bölekleriň sany",
                    "price_dollar_label":  "Price ($)",
                    "total_label":  "Total",
                    "carton_price_total":  "Total Amount",
@@ -1549,7 +1550,7 @@
                    "txt_snblg7_5353":  "Ýörite ölçeglerde we aýratynlyklarda önümçilik",
                    "txt_7ghl0d_5353":  "Ýörite önümçilik sargaýyşyny goşmak üçin bärde basyň",
                    "txt_7j24df_5353":  "Fabrikadan Baha Kesgitlemek",
-                   "txt_hoh391_5353":  "Number of Bags",
+                   "txt_hoh391_5353":  "Haltalaryň sany",
                    "txt_zrhwww_5353":  "Karton",
                    "txt_pxkoh8_5353":  "Metr (Goşmaça)",
                    "txt_7ehqtv_5353":  "Price per Meter",
@@ -3781,6 +3782,9 @@
                     "close":  "Yap",
                     "print_no_price":  "Bahasyz çap et",
                     "print_a4":  "A4 formatynda çap et",
+                    "export_pdf": "PDF eksport et",
+                    "pdf_exporting": "PDF eksport edilýär…",
+                    "pdf_export_failed": "Hasap-fakturany eksport edip bolmady. Gaýtadan synanyşyň.",
                     "invoice_title":  "Faktura jikme-jiklikleri"
                 },
     "datepicker":  {

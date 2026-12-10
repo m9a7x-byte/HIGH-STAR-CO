@@ -361,6 +361,7 @@
                    "price_per_meter":  "Metre Fiyatı",
                    "product_desc":  "Ürün açıklaması...",
                    "qty_label":  "Miktar",
+                   "piece_quantity": "Parça sayısı",
                    "price_dollar_label":  "Fiyat ($)",
                    "total_label":  "Toplam",
                    "carton_price_total":  "Toplam Tutar",
@@ -1549,7 +1550,7 @@
                    "txt_snblg7_5353":  "Özel ölçü ve özelliklerde üretim",
                    "txt_7ghl0d_5353":  "Özel üretim siparişi eklemek için buraya tıklayın",
                    "txt_7j24df_5353":  "Fabrikadan Fiyat Belirleme",
-                   "txt_hoh391_5353":  "Number of Bags",
+                   "txt_hoh391_5353":  "Torba sayısı",
                    "txt_zrhwww_5353":  "Karton",
                    "txt_pxkoh8_5353":  "Metre (Ekstra)",
                    "txt_7ehqtv_5353":  "Price per Meter",
@@ -3781,6 +3782,9 @@
                     "close":  "Kapat",
                     "print_no_price":  "Fiyatsız Yazdır",
                     "print_a4":  "A4 Yazdır",
+                    "export_pdf": "PDF Dışa Aktar",
+                    "pdf_exporting": "PDF dışa aktarılıyor…",
+                    "pdf_export_failed": "Fatura dışa aktarılamadı. Tekrar deneyin.",
                     "invoice_title":  "Fatura Detayları"
                 },
     "datepicker":  {
