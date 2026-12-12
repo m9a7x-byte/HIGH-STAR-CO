@@ -13,6 +13,7 @@ import { legacyFactoryMaterials } from './factoryMaterials';
 import type { FactoryMaterial } from './factoryMaterials';
 import { planAgentMovement } from './agentMovements';
 import type { MovementMode } from './agentMovements';
+import { clearSecureSession } from './sessionSecurity';
 
 type Listener = () => void;
 
@@ -153,11 +154,19 @@ class SupabaseService {
       await this.fetchUsers();
       const user = this.users.find(u => String(u.id) === String(session.user.id));
       if (!user || user.status === 'suspended' || user.deleted_at) { await this.logout(); return null; }
-      return user;
+      const currentSessionId = await this.getActiveSessionId(user.id);
+      return { ...user, currentSessionId: currentSessionId ?? undefined };
     } catch (e) {
       console.error('Error restoring session:', e);
       return null;
     }
+  }
+
+  async getActiveSessionId(userId: User['id']): Promise<string | null> {
+    const { data, error } = await supabase.from('profiles')
+      .select('current_session_id').eq('id', userId).maybeSingle();
+    if (error) throw error;
+    return data?.current_session_id ?? null;
   }
 
   private notificationsRequest = 0;
@@ -672,10 +681,28 @@ class SupabaseService {
       await this.logout();
       throw accountError || new Error('هذا الحساب موقوف أو محذوف وغير متاح للدخول');
     }
-    // Generate new Session ID
+    try {
+      return await this.startUserSession(data.user.id);
+    } catch (loginError) {
+      clearSecureSession();
+      try {
+        const { error: signOutError } = await supabase.auth.signOut({ scope: 'local' });
+        if (signOutError) console.error('Could not close failed login session:', signOutError);
+      } catch (signOutError) {
+        console.error('Could not close failed login session:', signOutError);
+      }
+      throw loginError;
+    }
+  }
+
+  private async startUserSession(userId: User['id']) {
     const newSessionId = this.generateUUID();
-    const { data: savedSession, error: sessionError } = await supabase.from('profiles').update({ current_session_id: newSessionId }).eq('id', data.user.id).select('id').maybeSingle();
-    if (sessionError || !savedSession) { await this.logout(); throw sessionError || new Error('تعذر حفظ جلسة الدخول'); }
+    const { data: savedProfiles, error: saveError } = await supabase.from('profiles')
+      .update({ current_session_id: newSessionId }).eq('id', userId).select('current_session_id');
+    if (saveError || savedProfiles?.length !== 1 || savedProfiles[0].current_session_id !== newSessionId) {
+      if (saveError) console.error('Could not save login session:', saveError);
+      throw new Error('تعذّر حفظ جلسة الدخول. حاول تسجيل الدخول مجدداً.');
+    }
 
     // Force re-initialization to get fresh data for the logged-in user context
     // First, ensure we don't have stale state if init ran before
@@ -689,11 +716,13 @@ class SupabaseService {
     // Force fetch to ensure we have the user profile (init calls it, but just to be safe and get the user object for return)
     await this.fetchUsers();
 
-    let user = this.users.find(u => String(u.id) === String(data.user.id));
+    let user = this.users.find(u => String(u.id) === String(userId));
 
-    // Fallback: Direct fetch if cache missed (Robostness)
-    if (!user) {
-      const { data: profile, error: profileError } = await supabase.from('profiles').select('*, agent_details(*)').eq('id', data.user.id).single();
+    // A direct read confirms the session when the cache is missing or stale.
+    if (user?.currentSessionId !== newSessionId) {
+      const { data: profile, error: profileError } = await supabase.from('profiles')
+        .select('*, agent_details(*)').eq('id', userId).maybeSingle();
+      if (profileError) throw profileError;
 
       if (profile) {
         user = {
@@ -728,13 +757,11 @@ class SupabaseService {
       }
     }
 
-    // Ensure we have the latest session ID in the returned object
-    if (user) {
-      user.currentSessionId = newSessionId;
+    if (!user || user.status === 'suspended' || user.deleted_at) {
+      throw new Error('هذا الحساب غير متاح للدخول. راجع الإدارة.');
     }
-
-    if (!user) {
-      throw new Error('User profile not found. Please contact admin.');
+    if (user.currentSessionId !== newSessionId) {
+      throw new Error('تغيّرت جلسة الدخول. حاول تسجيل الدخول مجدداً.');
     }
 
     try {
@@ -745,7 +772,12 @@ class SupabaseService {
   }
 
   async logout() {
-    await supabase.auth.signOut();
+    try {
+      const { error } = await supabase.auth.signOut({ scope: 'local' });
+      if (error) console.error('Sign out request failed:', error);
+    } catch (error) {
+      console.error('Sign out request failed:', error);
+    }
     if (this.settingsPollingTimer) clearInterval(this.settingsPollingTimer);
     this.settingsPollingTimer = null;
     this.cacheGeneration++;
@@ -1126,14 +1158,22 @@ class SupabaseService {
     if (!user) throw new Error('بيانات المستخدم غير موجودة');
     const [agentResult, ordersResult, transactionResult] = await Promise.all([
       // Keep PostgreSQL numeric precision for the RPC's exact balance comparison.
-      supabase.from('agent_details').select('current_balance::text').eq('id', agentId).single(),
+      supabase.from('agent_details').select('current_balance::text').eq('id', agentId).maybeSingle(),
       this.fetchAgentMovementOrders(agentId),
       input.transactionId !== undefined
-        ? supabase.from('wallet_transactions').select('*').eq('id', input.transactionId).eq('agent_id', agentId).single()
+        ? supabase.from('wallet_transactions').select('*').eq('id', input.transactionId).eq('agent_id', agentId).maybeSingle()
         : Promise.resolve({ data: null, error: null })
     ]);
-    for (const result of [agentResult, ordersResult, transactionResult]) if (result.error) throw result.error;
+    if (agentResult.error) throw agentResult.error;
+    if (!agentResult.data) {
+      throw new Error('تعذّر الوصول إلى سجل رصيد الوكيل. حدّث الصفحة وتحقق من صلاحية حسابك ثم حاول مجدداً.');
+    }
+    if (transactionResult.error) throw transactionResult.error;
     const rawTx = transactionResult.data;
+    if (input.transactionId !== undefined && !rawTx) {
+      throw new Error('الحركة غير متاحة لهذا الوكيل. حدّث كشف الحساب ثم حاول مجدداً.');
+    }
+    if (ordersResult.error) throw ordersResult.error;
     const plan = planAgentMovement({
       agentId, user, amount: input.amount, mode: input.mode, note: input.notes, remove: input.remove, orderId: input.orderId,
       now: new Date().toISOString(), paymentId: (() => { let id = Date.now(); return () => ++id; })(),
@@ -1394,15 +1434,16 @@ class SupabaseService {
     }
   }
 
-  async setOffline(userId: string | number) {
+  async setOffline(userId: User['id'], sessionId?: User['currentSessionId']) {
     try {
-      await supabase
+      const request = supabase
         .from('profiles')
         .update({
           is_online: false,
           last_active_at: new Date(Date.now() - 3600000).toISOString() // Set to 1 hour ago
         })
         .eq('id', userId);
+      await (sessionId ? request.eq('current_session_id', sessionId) : request);
 
       // Notify subscribers immediately
       await this.fetchUsers();

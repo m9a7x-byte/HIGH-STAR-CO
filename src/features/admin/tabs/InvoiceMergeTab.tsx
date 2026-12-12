@@ -1,6 +1,7 @@
 import { getProductUnit, isUnitPricedProduct } from '../../../lib/productFamilies';
 import { getSpecialRequestMeasurements, getSpecialRequestTitle, getSpecialRequestUnit } from '../../../lib/specialRequests';
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal, flushSync } from 'react-dom';
 import {
     CheckCircle2,
     ClipboardList,
@@ -282,8 +283,8 @@ export const InvoiceMergeTab = ({ orders, products, onViewOrder }: InvoiceMergeT
 
     const exportPdf = (mode: Exclude<PrintMode, null>) => {
         if (selectedOrders.length === 0) return;
-        setPrintMode(mode);
-        window.setTimeout(() => window.print(), 80);
+        flushSync(() => setPrintMode(mode));
+        window.print();
     };
 
     const selectedInvoiceLabel = selectedOrders.map(order => `#${order.id}`).join('، ');
@@ -382,28 +383,28 @@ export const InvoiceMergeTab = ({ orders, products, onViewOrder }: InvoiceMergeT
                 }
 
                 @media print {
-                    body * { visibility: hidden !important; }
-                    #invoice-merge-print-root, #invoice-merge-print-root * { visibility: visible !important; }
-                    #invoice-merge-print-root {
+                    @page merged-invoice {
+                        size: A4 portrait;
+                        margin: 10mm;
+                    }
+                    body:has(> #invoice-merge-print-root):not(:has(> #invoice-modal)) > :not(#invoice-merge-print-root):not(style) {
+                        display: none !important;
+                    }
+                    #invoice-merge-print-root,
+                    #invoice-merge-print-root * {
+                        visibility: visible;
+                    }
+                    body:not(:has(> #invoice-modal)) > #invoice-merge-print-root {
                         display: block !important;
-                        position: absolute !important;
-                        inset: 0 auto auto 0 !important;
-                        width: 100% !important;
-                        min-height: 100vh !important;
-                        background: white !important;
-                        color: black !important;
-                        padding: 24px !important;
-                        direction: rtl !important;
+                        page: merged-invoice;
+                        background: white;
+                        color: black;
                     }
                     #invoice-merge-print-root.merge-no-price .price-col { display: none !important; }
-                    #invoice-merge-print-root table { font-size: 10px !important; page-break-inside: auto; }
-                    #invoice-merge-print-root .seq-col,
-                    #invoice-merge-print-root .seq-cell {
-                        width: 0.1% !important;
-                        min-width: 0 !important;
-                        white-space: nowrap !important;
-                    }
-                    #invoice-merge-print-root tr { page-break-inside: avoid; page-break-after: auto; }
+                    #invoice-merge-print-root table { font-size: 10px; }
+                    #invoice-merge-print-root thead { display: table-header-group; }
+                    #invoice-merge-print-root tfoot { display: table-row-group; }
+                    #invoice-merge-print-root tr { break-inside: avoid; }
                 }
             `}</style>
 
@@ -569,34 +570,37 @@ export const InvoiceMergeTab = ({ orders, products, onViewOrder }: InvoiceMergeT
                 </section>
             </div>
 
-            <div id="invoice-merge-print-root" className={`hidden ${printMode === 'no-price' ? 'merge-no-price' : ''}`}>
-                {db.vehicleConfig.printHeaderUrl && (
-                    <img src={db.vehicleConfig.printHeaderUrl} alt="Header" className="w-full h-auto mb-4" />
-                )}
-                <div className="border-b border-black pb-3 mb-4">
-                    <div className="flex items-start justify-between gap-4">
-                        <div>
-                            <h1 className="text-2xl font-black">كشف دمج فواتير</h1>
-                            <p className="text-sm font-bold mt-1">{printMode === 'no-price' ? 'نسخة تجهيز بدون أسعار' : 'نسخة إدارة مع الأسعار'}</p>
-                        </div>
-                        <div className="text-left text-xs font-bold leading-6">
-                            <p>التاريخ: {new Date().toLocaleDateString('ar-IQ-u-nu-latn')}</p>
-                            <p>عدد الفواتير: {summary.invoices}</p>
-                            <p>الفواتير: {selectedInvoiceLabel}</p>
+            {createPortal(
+                <div id="invoice-merge-print-root" dir="rtl" className={`hidden ${printMode === 'no-price' ? 'merge-no-price' : ''}`}>
+                    {db.vehicleConfig.printHeaderUrl && (
+                        <img src={db.vehicleConfig.printHeaderUrl} alt="Header" className="w-full h-auto mb-4" />
+                    )}
+                    <div className="border-b border-black pb-3 mb-4">
+                        <div className="flex items-start justify-between gap-4">
+                            <div>
+                                <h1 className="text-2xl font-black">كشف دمج فواتير</h1>
+                                <p className="text-sm font-bold mt-1">{printMode === 'no-price' ? 'نسخة تجهيز بدون أسعار' : 'نسخة إدارة مع الأسعار'}</p>
+                            </div>
+                            <div className="text-left text-xs font-bold leading-6">
+                                <p>التاريخ: {new Date().toLocaleDateString('ar-IQ-u-nu-latn')}</p>
+                                <p>عدد الفواتير: {summary.invoices}</p>
+                                <p>الفواتير: {selectedInvoiceLabel}</p>
+                            </div>
                         </div>
                     </div>
-                </div>
-                <div className="grid grid-cols-4 gap-2 mb-4 text-xs">
-                    <div className="border border-black p-2"><b>الوكلاء:</b> {summary.agents}</div>
-                    <div className="border border-black p-2"><b>عدد الوحدات:</b> {formatNumber(summary.cartons)}</div>
-                    <div className="border border-black p-2"><b>الأمتار:</b> {formatNumber(summary.meters)}</div>
-                    <div className="border border-black p-2 price-col"><b>الإجمالي:</b> {formatMoney(summary.total)}</div>
-                </div>
-                {renderMergedTable(true)}
-                {db.vehicleConfig.printFooterUrl && (
-                    <img src={db.vehicleConfig.printFooterUrl} alt="Footer" className="w-full h-auto mt-4" />
-                )}
-            </div>
+                    <div className="grid grid-cols-4 gap-2 mb-4 text-xs">
+                        <div className="border border-black p-2"><b>الوكلاء:</b> {summary.agents}</div>
+                        <div className="border border-black p-2"><b>عدد الوحدات:</b> {formatNumber(summary.cartons)}</div>
+                        <div className="border border-black p-2"><b>الأمتار:</b> {formatNumber(summary.meters)}</div>
+                        <div className="border border-black p-2 price-col"><b>الإجمالي:</b> {formatMoney(summary.total)}</div>
+                    </div>
+                    {renderMergedTable(true)}
+                    {db.vehicleConfig.printFooterUrl && (
+                        <img src={db.vehicleConfig.printFooterUrl} alt="Footer" className="w-full h-auto mt-4" />
+                    )}
+                </div>,
+                document.body
+            )}
         </div>
     );
 };

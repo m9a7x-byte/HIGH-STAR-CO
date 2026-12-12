@@ -1,7 +1,7 @@
 import i18n from 'i18next';
 const t = i18n.t.bind(i18n);
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { User } from '../types';
 import { db } from '../lib/db';
 import { supabase } from '../lib/supabase';
@@ -35,41 +35,39 @@ export const useAuth = () => {
 export const AuthProvider = ({ children }: { children?: React.ReactNode }) => {
   const [user, setUser] = useState<User | null>(null);
   const [showSessionConflict, setShowSessionConflict] = useState(false);
-  const [isSessionExpiring, setIsSessionExpiring] = useState(false);
+  const sessionReplaced = useRef(false);
+  const closingDeviceSession = useRef(false);
 
-  const clearAuthState = () => {
+  const clearAuthState = useCallback(() => {
     clearSecureSession();
     localStorage.removeItem('user_role');
+    sessionReplaced.current = false;
     setUser(null);
     setShowSessionConflict(false);
-    setIsSessionExpiring(false);
-  };
+  }, []);
 
-  const expireCurrentSession = async () => {
-    if (isSessionExpiring) return;
-
-    setIsSessionExpiring(true);
+  const logoutCurrentDevice = useCallback(async () => {
+    if (closingDeviceSession.current) return;
+    closingDeviceSession.current = true;
     try {
-      if (user?.id && typeof db.setOffline === 'function') {
-        await db.setOffline(user.id);
+      if (sessionReplaced.current) {
+        await disablePushNotifications().catch(error => console.warn('Could not disable push on sign-out', error));
       }
-    } catch (e) {
-      console.error('Error marking expired session offline:', e);
-    }
-
-    try {
       await db.logout();
     } catch (e) {
-      console.error('Error signing out expired session:', e);
-      await supabase.auth.signOut().catch(console.error);
+      console.error('Error ending device session:', e);
+    } finally {
+      clearAuthState();
+      closingDeviceSession.current = false;
     }
-
-    clearAuthState();
-  };
+  }, [clearAuthState]);
 
   // Track presence whenever user is set & Enforce Single Session
   useEffect(() => {
     if (user?.id) {
+      let active = true;
+      let checkingSession = false;
+
       // 1. Update Presence
       getPublicIP().then(ip => {
         const deviceInfo = getDetailedDeviceInfo();
@@ -78,38 +76,59 @@ export const AuthProvider = ({ children }: { children?: React.ReactNode }) => {
       }).catch(console.error);
 
       const validateAndTouch = () => {
+        if (sessionReplaced.current || closingDeviceSession.current) return;
         const result = validateSecureSession(user);
         if (!result.valid) {
-          expireCurrentSession();
+          void logoutCurrentDevice();
           return;
         }
 
         touchSecureSession(user);
       };
 
+      const checkActiveSession = async () => {
+        if (sessionReplaced.current || closingDeviceSession.current || checkingSession) return;
+        checkingSession = true;
+        try {
+          const currentSessionId = await db.getActiveSessionId(user.id);
+          if (active && !closingDeviceSession.current && currentSessionId !== (user.currentSessionId ?? null)) {
+            sessionReplaced.current = true;
+            clearSecureSession();
+            setShowSessionConflict(true);
+          }
+        } catch (error) {
+          console.error('Error verifying device session:', error);
+        } finally {
+          checkingSession = false;
+        }
+      };
+
       validateAndTouch();
 
       const activityEvents = ['click', 'keydown', 'pointerdown', 'scroll', 'focus', 'visibilitychange'];
       activityEvents.forEach(eventName => window.addEventListener(eventName, validateAndTouch, { passive: true }));
-      const sessionTimer = window.setInterval(validateAndTouch, 60 * 1000);
+      window.addEventListener('focus', checkActiveSession);
+      window.addEventListener('online', checkActiveSession);
+      const sessionTimer = window.setInterval(() => {
+        validateAndTouch();
+        void checkActiveSession();
+      }, 60 * 1000);
 
       // 2. Subscribe to DB changes to keep current user live and enforce single session
       const unsubscribe = db.subscribe(() => {
+        if (sessionReplaced.current || closingDeviceSession.current) return;
         const updatedUser = db.users.find(u => String(u.id) === String(user.id));
 
-        if (updatedUser && updatedUser.currentSessionId && user.currentSessionId) {
-          if (updatedUser.currentSessionId !== user.currentSessionId) {
-            console.warn('Session Invalidated: Logged in from another device.');
-            clearSecureSession();
-            setShowSessionConflict(true);
-            return;
-          }
-        }
-
         if (updatedUser && (updatedUser.status === 'suspended' || updatedUser.deleted_at)) {
-          void expireCurrentSession();
+          void logoutCurrentDevice();
           return;
         }
+
+        if (updatedUser && updatedUser.currentSessionId !== user.currentSessionId) {
+          void checkActiveSession();
+          return;
+        }
+
         if (updatedUser) {
           setUser(prev => {
             if (!prev || String(prev.id) !== String(updatedUser.id)) return prev;
@@ -120,12 +139,15 @@ export const AuthProvider = ({ children }: { children?: React.ReactNode }) => {
       });
 
       return () => {
+        active = false;
         activityEvents.forEach(eventName => window.removeEventListener(eventName, validateAndTouch));
+        window.removeEventListener('focus', checkActiveSession);
+        window.removeEventListener('online', checkActiveSession);
         window.clearInterval(sessionTimer);
         unsubscribe();
       }
     }
-  }, [user?.id, user?.currentSessionId, isSessionExpiring]);
+  }, [user?.id, user?.currentSessionId, logoutCurrentDevice]);
 
   const login = async (email: string, password?: string) => {
     try {
@@ -139,6 +161,7 @@ export const AuthProvider = ({ children }: { children?: React.ReactNode }) => {
   };
 
   const logout = async () => {
+    if (sessionReplaced.current) return logoutCurrentDevice();
     if (user?.id) {
       await disablePushNotifications().catch(error => console.warn('Could not disable push on sign-out', error));
       try {
@@ -148,15 +171,14 @@ export const AuthProvider = ({ children }: { children?: React.ReactNode }) => {
         // Best effort to mark offline
         // Check if setOffline exists before calling to prevent crash during hot-reload/updates
         if (typeof db.setOffline === 'function') {
-          await db.setOffline(user.id);
+          await db.setOffline(user.id, user.currentSessionId);
         }
       } catch (e) {
         console.error('Error marking offline:', e);
       }
     }
 
-    await db.logout();
-    clearAuthState();
+    await logoutCurrentDevice();
   };
 
   const updateUser = (updatedUser: User) => {
@@ -176,8 +198,7 @@ export const AuthProvider = ({ children }: { children?: React.ReactNode }) => {
           if (result.valid) {
             setUser(restoredUser);
           } else {
-            await db.logout();
-            clearAuthState();
+            await logoutCurrentDevice();
           }
         }
       } catch (e) {
@@ -187,7 +208,7 @@ export const AuthProvider = ({ children }: { children?: React.ReactNode }) => {
     
     restoreUserSession();
     
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(event => {
       if (event === 'SIGNED_OUT') {
         clearAuthState();
       }
@@ -196,16 +217,13 @@ export const AuthProvider = ({ children }: { children?: React.ReactNode }) => {
     return () => {
       subscription.unsubscribe();
     };
-  }, []);
+  }, [clearAuthState, logoutCurrentDevice]);
 
   return (
     <AuthContext.Provider value={{ user, login, logout, updateUser }}>
       {children}
       {showSessionConflict && (
-        <SessionConflictOverlay onLogout={() => {
-          logout();
-          window.location.reload();
-        }} />
+        <SessionConflictOverlay onLogout={logoutCurrentDevice} />
       )}
     </AuthContext.Provider>
   );
