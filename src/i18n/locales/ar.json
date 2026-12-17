@@ -545,6 +545,12 @@
                  "transaction_deleted":  "تم حذف الحركة وتصحيح الرصيد"
              },
     "activity":  {
+                     "audit_truncated":  "بعض التفاصيل ما ظهرت لأن السجل كبير أو متداخل.",
+                     "audit_more_changes":  "عرض بقية التغييرات ({{count}})",
+                     "audit_fewer_changes":  "إخفاء بقية التغييرات",
+                     "audit_no_changes":  "لا توجد تغييرات في القيم المسجّلة",
+                     "audit_description":  "الوصف",
+                     "audit_price_note":  "ملاحظة التسعير",
                      "orders_section":  "الطلبات",
                      "production_section":  "الإنتاج",
                      "catalog_section":  "الكتالوج",
@@ -3770,6 +3776,7 @@
                     "th_total_price":  "مجموع السعر",
                     "th_qty":  "الكمية",
                     "th_unit_price":  "سعر الوحدة",
+                    "loose_meter_price":  "سعر المتر المفرد",
                     "th_total":  "المجموع",
                     "subtotal":  "المجموع قبل الخصم",
                     "discount":  "الخصم",

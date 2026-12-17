@@ -545,6 +545,12 @@
                  "transaction_deleted":  "Transaction deleted and balance corrected"
              },
     "activity":  {
+                     "audit_truncated":  "Some details were omitted because the record is large or deeply nested.",
+                     "audit_more_changes":  "Show remaining changes ({{count}})",
+                     "audit_fewer_changes":  "Hide remaining changes",
+                     "audit_no_changes":  "No recorded values changed",
+                     "audit_description":  "Description",
+                     "audit_price_note":  "Pricing note",
                      "orders_section":  "Orders",
                      "production_section":  "Production",
                      "catalog_section":  "Catalog",
@@ -3771,6 +3777,7 @@
                     "th_total_price":  "Total Price",
                     "th_qty":  "Qty",
                     "th_unit_price":  "Unit Price",
+                    "loose_meter_price":  "Price per Loose Meter",
                     "th_total":  "Total",
                     "subtotal":  "Subtotal",
                     "discount":  "Discount",

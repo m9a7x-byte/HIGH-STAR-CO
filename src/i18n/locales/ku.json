@@ -545,6 +545,12 @@
                  "transaction_deleted":  "جوڵانەوەکە سڕایەوە و باڵانس ڕاستکرایەوە"
              },
     "activity":  {
+                     "audit_truncated":  "هەندێک وردەکاری نیشان نەدرا چونکە تۆمارەکە گەورە یان زۆر ناوەکییە.",
+                     "audit_more_changes":  "پیشاندانی گۆڕانکارییەکانی تر ({{count}})",
+                     "audit_fewer_changes":  "شاردنەوەی گۆڕانکارییەکانی تر",
+                     "audit_no_changes":  "هیچ نرخێکی تۆمارکراو نەگۆڕاوە",
+                     "audit_description":  "وەسف",
+                     "audit_price_note":  "تێبینی نرخ",
                      "orders_section":  "داواکارییەکان",
                      "production_section":  "بەرهەمهێنان",
                      "catalog_section":  "کاتالۆگ",
@@ -3771,6 +3777,7 @@
                     "th_total_price":  "کۆی نرخ",
                     "th_qty":  "بڕ",
                     "th_unit_price":  "نرخی یەکە",
+                    "loose_meter_price":  "نرخی مەتر بەجیا",
                     "th_total":  "کۆی گشتی",
                     "subtotal":  "کۆی گشتی پێش داشکاندن",
                     "discount":  "داشکاندن",

@@ -1,10 +1,11 @@
 import i18n from 'i18next';
 const t = i18n.t.bind(i18n);
 import React, { useState, useMemo, useEffect } from 'react';
-import { Plus, Edit, UserCheck, Mail, Search, Filter, ArrowRight, Activity, Clock, ShieldCheck, Globe, History, Shield, Lock, CheckCircle2, AlertCircle, Trash2, Key, Settings2, Fingerprint, CalendarDays, MousePointer2, ListOrdered, FileText, Tags, Users, BarChart3, Factory, Settings, ExternalLink, X, Save, UserPlus, Info, ShieldAlert, ShieldX, RotateCcw, AlertOctagon, ArrowRightLeft, Hash, Monitor, Cpu, Phone, User as UserIcon, Camera, Crown, Eye } from 'lucide-react';
+import { Plus, Edit, UserCheck, Mail, Search, Filter, ArrowRight, Activity, Clock, ShieldCheck, Globe, History, Shield, Lock, CheckCircle2, AlertCircle, Trash2, Key, Settings2, Fingerprint, CalendarDays, MousePointer2, ListOrdered, FileText, Tags, Users, BarChart3, Factory, Settings, ExternalLink, X, Save, UserPlus, Info, ShieldAlert, ShieldX, RotateCcw, AlertOctagon, Hash, Monitor, Cpu, Phone, User as UserIcon, Camera, Crown, Eye } from 'lucide-react';
 import { Badge, Button, Card, DateRangePicker, Input, Select, UserAvatar } from '../../../components/ui';
 import { PhoneInput } from '../../../components/ui/PhoneInput';
 import { PaginationControl } from '../../../components/shared/PaginationControl';
+import { AuditChanges } from '../../../components/shared/AuditChanges';
 import { AvatarUploader } from '../../../components/profile/AvatarUploader';
 import { UserRole, LogContext, User, UserRoleLabels } from '../../../types';
 import { db } from '../../../lib/db';
@@ -480,21 +481,6 @@ export const StaffTab = ({ employees, selectedEmployee, onSelectEmployee, isSupe
         );
     };
 
-    const formatLogValue = (val: string | undefined) => {
-        if (!val || val === '-' || val === 'محذوف') return val;
-        const isNumeric = /^-?\d+(\.\d+)?$/.test(val);
-        if (isNumeric) {
-            const num = Number(val);
-            return (
-                <span className="flex items-center gap-1">
-                    <span className="opacity-60 text-[8px] font-black bg-gray-200/50 px-1 rounded">{t('batch4.k235')}</span>
-                    <span dir="ltr">${num.toLocaleString()}</span>
-                </span>
-            );
-        }
-        return val;
-    };
-
     return (
         <div className="space-y-6">
             {!selectedEmployee ? (
@@ -942,31 +928,7 @@ export const StaffTab = ({ employees, selectedEmployee, onSelectEmployee, isSupe
                                                         {renderInteractiveDetails(log.details)}
                                                     </td>
                                                     <td className="p-6">
-                                                        <div className="flex items-center gap-3">
-                                                            {log.previousValue || log.newValue ? (
-                                                                <>
-                                                                    <div className="flex-1 bg-red-50 text-red-700 px-3 py-2 rounded-xl border border-red-100 text-[10px] font-bold shadow-sm flex flex-col min-w-[80px]">
-                                                                        <span className="text-[8px] text-red-400 mb-1 font-black">{t('batch4.k559')}</span>
-                                                                        <div className="truncate line-through opacity-70">
-                                                                            {formatLogValue(log.previousValue) || '-'}
-                                                                        </div>
-                                                                    </div>
-
-                                                                    <div className="bg-blue-50 text-[#0e3c63] p-1.5 rounded-full shrink-0">
-                                                                        <ArrowRightLeft size={14} className="opacity-20" />
-                                                                    </div>
-
-                                                                    <div className="flex-1 bg-emerald-50 text-emerald-800 px-3 py-2 rounded-xl border border-red-100 text-[11px] font-black shadow-sm flex flex-col min-w-[80px]">
-                                                                        <span className="text-[8px] text-emerald-400 mb-1 font-black">{t('batch4.k560')}</span>
-                                                                        <div className="truncate">
-                                                                            {formatLogValue(log.newValue) || '-'}
-                                                                        </div>
-                                                                    </div>
-                                                                </>
-                                                            ) : (
-                                                                <span className="text-gray-300 text-[10px]">-</span>
-                                                            )}
-                                                        </div>
+                                                        <AuditChanges before={log.previousValue} after={log.newValue} context={log.context} />
                                                     </td>
                                                 </tr>
                                             ))}

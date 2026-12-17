@@ -545,6 +545,12 @@
                  "transaction_deleted":  "Transaction deleted and balance corrected"
              },
     "activity":  {
+                     "audit_truncated":  "Ýazgy uly ýa-da çuňňur bolansoň, käbir jikme-jiklikler görkezilmedi.",
+                     "audit_more_changes":  "Galan üýtgeşmeleri görkez ({{count}})",
+                     "audit_fewer_changes":  "Galan üýtgeşmeleri gizle",
+                     "audit_no_changes":  "Hasaba alnan bahalar üýtgemedi",
+                     "audit_description":  "Düşündiriş",
+                     "audit_price_note":  "Baha belligi",
                      "orders_section":  "Orders",
                      "production_section":  "Production",
                      "catalog_section":  "Catalog",
@@ -3771,6 +3777,7 @@
                     "th_total_price":  "Jemi Baha",
                     "th_qty":  "Möçberi",
                     "th_unit_price":  "Birlik bahasy",
+                    "loose_meter_price":  "Aýratyn metriň bahasy",
                     "th_total":  "Jemi",
                     "subtotal":  "Arzanladyşdan öňki jemi",
                     "discount":  "Arzanladyş",

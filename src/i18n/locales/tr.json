@@ -545,6 +545,12 @@
                  "transaction_deleted":  "İşlem silindi ve bakiye düzeltildi"
              },
     "activity":  {
+                     "audit_truncated":  "Kayıt büyük veya derin iç içe olduğundan bazı ayrıntılar gösterilmedi.",
+                     "audit_more_changes":  "Kalan değişiklikleri göster ({{count}})",
+                     "audit_fewer_changes":  "Kalan değişiklikleri gizle",
+                     "audit_no_changes":  "Kayıtlı değerler değişmedi",
+                     "audit_description":  "Açıklama",
+                     "audit_price_note":  "Fiyat notu",
                      "orders_section":  "Siparişler",
                      "production_section":  "Üretim",
                      "catalog_section":  "Katalog",
@@ -3771,6 +3777,7 @@
                     "th_total_price":  "Toplam Fiyat",
                     "th_qty":  "Miktar",
                     "th_unit_price":  "Birim Fiyat",
+                    "loose_meter_price":  "Tek Metre Fiyatı",
                     "th_total":  "Toplam",
                     "subtotal":  "Ara Toplam",
                     "discount":  "İndirim",

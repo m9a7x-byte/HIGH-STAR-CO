@@ -13,7 +13,7 @@ export const applyPriceIncrease = (price: number, increasePercent?: number) => {
   return Math.round((basePrice * (1 + percent / 100) + Number.EPSILON) * 100) / 100;
 };
 
-export const getAdjustedProductPrices = (product: Product | undefined, agentDetails?: AgentDetails | null) => {
+export const getAdjustedProductPrices = (product: Pick<Product, 'prices'> | undefined, agentDetails?: AgentDetails | null) => {
   const basePrices = product && agentDetails ? product.prices?.[agentDetails.type] : undefined;
   const increasePercent = getAgentPriceIncreasePercent(agentDetails);
 

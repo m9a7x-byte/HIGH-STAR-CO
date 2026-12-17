@@ -16,6 +16,46 @@ test.afterEach(async ({ page }) => {
 });
 
 const adminTabs = ['overview','production','orders','invoice_merge','sales','reports','profit_calculator','catalog','agents','staff','activity_log','settings','presence','factory','safe'];
+test('the general activity log shows automated Codex records under the system name', async ({ page }) => {
+  await page.goto('/tests/browser/index.html?view=admin&tab=activity_log');
+  await page.evaluate(() => {
+    const db = window.__fixtureDb;
+    db.auditLogs = [{ id: 1775, userId: null, userName: 'Codex', action: 'تعديل طلب', context: 'ORDERS',
+      details: 'تعديل الطلب #76', previousValue: '11068.05', newValue: '11073.15', timestamp: new Date().toISOString() }];
+    db.notify();
+  });
+  const row = page.getByRole('row').filter({ hasText: '#76' });
+  await expect(row.getByText(ar.activity.the_system, { exact: true }).first()).toBeVisible();
+  await expect(row).not.toContainText('Codex');
+});
+
+for (const tab of ['activity_log', 'staff']) test(`structured before and after values are readable on ${tab}`, async ({ page }) => {
+  await page.goto(`/tests/browser/index.html?view=admin&tab=${tab}`);
+  await page.evaluate(() => {
+    const db = window.__fixtureDb;
+    const item = { id: 1, productId: 879, productCode: 'SV-08', productDimensions: '10 × 5 سم', quantityCartons: 17, unitPriceCarton: 42.90, unitPriceMeter: 0.72 };
+    db.auditLogs = [{
+      id: 76, userId: 'fixture-staff', userName: 'موظف اختبار', action: 'تعديل طلب', context: 'ORDERS',
+      details: 'تعديل الطلب #76', timestamp: new Date().toISOString(),
+      previousValue: JSON.stringify({ id: 76, agent_name: 'قيمة ما تغيرت', total_amount: 11068.05, items: [item] }),
+      newValue: JSON.stringify({ total_amount: 11073.15, items: [{ ...item, unitPriceCarton: 43.20 }] })
+    }];
+    db.notify();
+  });
+  if (tab === 'staff') {
+    await page.getByRole('heading', { name: 'موظف اختبار', exact: true }).click();
+    await expect(page.getByRole('heading', { name: ar.batch4.k552 })).toBeVisible();
+  }
+  const row = page.getByRole('row').filter({ hasText: '#76' });
+  await expect(row.getByText(ar.batch4.k559, { exact: true }).first()).toBeVisible();
+  await expect(row.getByText(ar.batch4.k560, { exact: true }).first()).toBeVisible();
+  await expect(row).toContainText(ar.orders.price_per_carton);
+  await expect(row).toContainText('$42.90');
+  await expect(row).toContainText('$43.20');
+  await expect(row).not.toContainText('unitPriceCarton');
+  await expect(row).not.toContainText('قيمة ما تغيرت');
+});
+
 for (const tab of adminTabs) test(`admin page ${tab} renders with populated records`, async ({ page }) => {
   await page.goto(`/tests/browser/index.html?view=admin&tab=${tab}`);
   await expect(page.getByTestId('page-content')).not.toBeEmpty();

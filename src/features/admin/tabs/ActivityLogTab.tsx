@@ -1,8 +1,9 @@
 import { useTranslation } from 'react-i18next';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Clock, Check, Layers, Search, History, ExternalLink, ChevronDown, Eye, User, FileText, ArrowLeftRight, ArrowRight, CornerDownLeft, Activity } from 'lucide-react';
+import { Clock, Check, Layers, Search, History, ExternalLink, ChevronDown, Eye, User, FileText, ArrowLeftRight, CornerDownLeft, Activity } from 'lucide-react';
 import { Badge, DateRangePicker, UserAvatar } from '../../../components/ui';
 import { UserSelector } from '../../../components/shared/UserSelector';
+import { AuditChanges } from '../../../components/shared/AuditChanges';
 import { PaginationControl } from '../../../components/shared/PaginationControl';
 import { db } from '../../../lib/db';
 import { LogContext, User as UserType, UserRole } from '../../../types';
@@ -125,21 +126,6 @@ export const ActivityLogTab: React.FC<ActivityLogTabProps> = ({ employees, agent
         }
     };
 
-    const formatLogValue = (val: string | undefined) => {
-        if (!val || val === '-' || val === t('activity.deleted')) return val;
-        const isNumeric = /^-?\d+(\.\d+)?$/.test(val);
-        if (isNumeric) {
-            const num = Number(val);
-            return (
-                <span className="flex items-center gap-1">
-                    <span className="opacity-60 text-[8px] font-black bg-gray-200/50 px-1 rounded">{t('batch4.k235')}</span>
-                    <span dir="ltr">${num.toLocaleString()}</span>
-                </span>
-            );
-        }
-        return val;
-    };
-
     return (
         <div className="space-y-6">
             <div className="flex flex-col gap-4">
@@ -212,6 +198,8 @@ export const ActivityLogTab: React.FC<ActivityLogTabProps> = ({ employees, agent
                                 <tbody className="divide-y divide-gray-50">
                                     {currentLogs.map((log: any) => {
                                         const logUser = [...employees, ...agents].find(u => u.id === log.userId);
+                                        const logName = !log.userName || (!log.userId && /^codex$/i.test(log.userName.trim()))
+                                            ? t('activity.the_system') : log.userName;
                                         const isAddition = log.action.includes('إضافة') || log.action.includes('تسجيل') || log.action.includes('إنشاء');
                                         const hasQuickView = isAddition && (log.context === 'ORDERS' || log.context === 'AGENTS' || log.context === 'STAFF');
 
@@ -321,14 +309,14 @@ export const ActivityLogTab: React.FC<ActivityLogTabProps> = ({ employees, agent
                                                         disabled={!logUser}
                                                     >
                                                         <UserAvatar
-                                                            name={log.userName || t('activity.the_system')}
+                                                            name={logName}
                                                             avatarPath={logUser?.avatar_path}
                                                             avatarUrl={logUser?.imageUrl}
                                                             size="md"
                                                             className={`mt-0.5 border-2 border-white shadow-sm transition-transform group-hover/user:scale-110 ${logUser?.role === UserRole.AGENT ? 'bg-emerald-50 text-emerald-600' : 'bg-[#0e3c63] text-white'}`}
                                                         />
                                                         <div className="flex flex-col items-start min-w-0 flex-1">
-                                                            <span className="font-black text-gray-800 group-hover/user:text-[#0e3c63] transition-colors truncate w-full text-right">{log.userName || t('activity.the_system')}</span>
+                                                            <span className="font-black text-gray-800 group-hover/user:text-[#0e3c63] transition-colors truncate w-full text-right">{logName}</span>
                                                             <span className="text-[9px] font-bold text-gray-400 group-hover/user:text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded-md mt-1">{getRoleName(logUser?.role || 'system')}</span>
                                                         </div>
                                                     </button>
@@ -352,37 +340,7 @@ export const ActivityLogTab: React.FC<ActivityLogTabProps> = ({ employees, agent
                                                     </div>
                                                 </td>
                                                 <td className="p-6 align-top">
-                                                    {(parsedPrev || parsedNew) ? (
-                                                        <div className="grid grid-cols-2 gap-4">
-                                                            <div className="space-y-1">
-                                                                {parsedPrev && (
-                                                                    <>
-                                                                        <span className="text-[9px] font-black text-gray-400 uppercase tracking-wider block">{t('batch4.k250')}</span>
-                                                                        <div className="bg-red-50/50 p-2.5 rounded-xl border border-red-100 text-xs font-mono font-bold text-red-800 min-h-[3rem] flex items-center">
-                                                                            {formatLogValue(parsedPrev)}
-                                                                        </div>
-                                                                    </>
-                                                                )}
-                                                            </div>
-                                                            <div className="space-y-1">
-                                                                {parsedNew && (
-                                                                    <>
-                                                                        <span className="text-[9px] font-black text-gray-400 uppercase tracking-wider block">{t('batch4.k251')}</span>
-                                                                        <div className="bg-emerald-50/50 p-2.5 rounded-xl border border-emerald-100 text-xs font-mono font-bold text-emerald-800 min-h-[3rem] flex items-center">
-                                                                            {formatLogValue(parsedNew)}
-                                                                        </div>
-                                                                    </>
-                                                                )}
-                                                            </div>
-                                                        </div>
-                                                    ) : (
-                                                        <div className="h-full flex items-center justify-center p-4">
-                                                            <span className="text-[10px] font-bold text-gray-300 flex items-center gap-2">
-                                                                <ArrowRight size={12} />
-                                                                -
-                                                            </span>
-                                                        </div>
-                                                    )}
+                                                    <AuditChanges before={parsedPrev} after={parsedNew} context={log.context} />
                                                 </td>
                                             </tr>
                                         );

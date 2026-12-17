@@ -6,7 +6,25 @@ const chain = () => new Proxy({}, { get(_, key) {
   return () => chain();
 } });
 export const supabase = {
-  from: chain, rpc: name => name === 'get_agent_production_queue' ? {
+  from(table) {
+    if (table !== 'products') return chain();
+    return {
+      select(columns) {
+        if (columns !== 'id,prices,sale_mode,meters_per_carton,category') return chain();
+        return { in(column, ids) {
+          if (column !== 'id') return chain();
+          return { async abortSignal() {
+            if (window.__catalogPriceReadError) return { data: null, error: new Error('Catalogue unavailable') };
+            const products = window.__catalogPriceRows ?? window.__fixtureDb.products;
+            return { data: products.filter(product => ids.includes(product.id)).map(product => ({
+              id: product.id, prices: product.prices, category: product.category,
+              sale_mode: product.saleMode, meters_per_carton: product.metersPerCarton
+            })), error: null };
+          } };
+        } };
+      }
+    };
+  }, rpc: name => name === 'get_agent_production_queue' ? {
     order() { return this; },
     range(start, end) { this.start = start; this.end = end; return this; },
     async abortSignal() {

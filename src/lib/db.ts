@@ -16,6 +16,11 @@ import type { MovementMode } from './agentMovements';
 import { clearSecureSession } from './sessionSecurity';
 
 type Listener = () => void;
+export type OrderCatalogProduct = Pick<Product, 'id' | 'prices' | 'category'> & {
+  sale_mode: Product['saleMode'];
+  meters_per_carton: number | null;
+};
+
 
 const APP_MODE = (import.meta.env.VITE_APP_MODE || 'all') as 'admin' | 'agent' | 'all';
 
@@ -482,6 +487,14 @@ class SupabaseService {
       this.notify();
     }
   }
+
+  async loadOrderCatalogPrices(productIds: Product['id'][]): Promise<OrderCatalogProduct[]> {
+    if (!productIds.length) return [];
+    const { data, error } = await supabase.from('products').select('id,prices,sale_mode,meters_per_carton,category')
+      .in('id', productIds).abortSignal(AbortSignal.timeout(10000));
+    if (error || !data) throw new Error('تعذّر التحقق من أسعار الكتالوج. حاول الحفظ مرة ثانية.');
+    return data;
+  }
   // ... (skip suppliers/users fetchers) ...
 
 
@@ -821,7 +834,7 @@ class SupabaseService {
   }
 
   async createOrder(userId: string | number, items: { productId: string | number, qMeters: number, qCartons: number, paintColor?: string, isSpecial?: boolean, specialNote?: string, specialRequestDetails?: SpecialRequestDetails }[], paidAmount: number, isManual: boolean = false, manualBy?: string, operatorId?: string | number,
-    manualPricing?: { items: { unitPriceCarton: number; unitPriceMeter: number; priceAdjustmentNote?: string }[]; discountValue: number; discountType: 'FIXED' | 'PERCENT' }) {
+    manualPricing?: { items: { unitPriceCarton: number; unitPriceMeter: number; priceAdjustmentNote?: string }[]; discountValue: number; discountType: 'FIXED' | 'PERCENT'; catalogSnapshot?: Record<string, OrderCatalogProduct> }) {
     if (Number(paidAmount) !== 0) throw new Error('أنشئ الطلب أولاً ثم سجّل الدفعة من كشف الحساب');
     if (!items.length || items.some(item => ![item.qCartons, item.qMeters].every(value => Number.isFinite(Number(value)) && Number(value)>=0) || Number(item.qCartons)+Number(item.qMeters)<=0)) throw new Error('كمية مادة الطلب غير صحيحة');
     let user = this.users.find(u => u.id == userId);
@@ -928,6 +941,7 @@ class SupabaseService {
       has_special_request: hasSpecial,
       is_manual: isManual,
       manual_by: manualBy || null,
+      ...(manualPricing?.catalogSnapshot && { manual_catalog_snapshot: manualPricing.catalogSnapshot }),
       paid_at: paidAmount >= subTotal && subTotal > 0 ? now : null
     }).select().single();
 

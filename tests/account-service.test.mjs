@@ -108,7 +108,11 @@ test('manual orders preserve mixed foam quantities and prices through the databa
     { productId: 3, qCartons: 0, qMeters: 2.5 },
     { productId: 4, qCartons: 1, qMeters: 0 }
   ];
-  const manualPricing = { discountValue: 0, discountType: 'FIXED', items: db.products.map(product => ({
+  const catalogSnapshot = Object.fromEntries(db.products.map(product => [product.id, {
+    id: product.id, prices: product.prices, sale_mode: product.saleMode,
+    meters_per_carton: product.metersPerCarton, category: product.category
+  }]));
+  const manualPricing = { discountValue: 0, discountType: 'FIXED', catalogSnapshot, items: db.products.map(product => ({
     unitPriceCarton: product.prices['عادي'].pricePerCarton, unitPriceMeter: product.prices['عادي'].pricePerMeter
   })) };
   for (const invalidPiece of [{ ...foam[0], qCartons: 2.5 }, { ...foam[0], qMeters: 1 }]) {
@@ -118,17 +122,19 @@ test('manual orders preserve mixed foam quantities and prices through the databa
   await db.createOrder(user.id, foam, 0, true, 'Test', user.id, manualPricing);
   const [{ payload }] = calls;
   assert.equal(payload.total_amount, 162.76);
+  assert.deepEqual(payload.manual_catalog_snapshot, catalogSnapshot);
 
   const sql = new PGlite();
   try {
     await sql.exec(`CREATE ROLE anon; CREATE ROLE authenticated; CREATE SCHEMA private;
-      CREATE TABLE products(id bigint PRIMARY KEY, meters_per_carton numeric, prices jsonb);
-      CREATE TABLE orders(id bigint PRIMARY KEY, items jsonb, total_amount numeric);`);
+      CREATE TABLE products(id bigint PRIMARY KEY, meters_per_carton numeric, prices jsonb, category text);
+      CREATE TABLE orders(id bigint PRIMARY KEY, items jsonb, total_amount numeric, is_manual boolean);`);
     await sql.exec(readFileSync(new URL('../supabase/migrations/20261108123547_add_foam_piece_sale_mode.sql', import.meta.url), 'utf8'));
+    await sql.exec(readFileSync(new URL('../supabase/migrations/20261217112215_guard_manual_order_catalog_snapshot.sql', import.meta.url), 'utf8'));
     for (const product of db.products) {
-      await sql.query('INSERT INTO products VALUES ($1,$2,$3,$4)', [product.id, product.metersPerCarton, product.prices, product.saleMode]);
+      await sql.query('INSERT INTO products VALUES ($1,$2,$3,$4,$5)', [product.id, product.metersPerCarton, product.prices, product.category, product.saleMode]);
     }
-    await sql.query('INSERT INTO orders VALUES (1,$1,$2)', [JSON.stringify(payload.items), payload.total_amount]);
+    await sql.query('INSERT INTO orders VALUES (1,$1,$2,true,$3)', [JSON.stringify(payload.items), payload.total_amount, payload.manual_catalog_snapshot]);
     const [{ items, amount }] = (await sql.query('SELECT items,total_amount::float8 AS amount FROM orders WHERE id = 1')).rows;
     assert.equal(amount, 162.76);
     assert.deepEqual(items.map(i => [i.productSaleMode, i.productMetersPerCarton, i.quantityCartons, i.quantityMeters, i.unitPriceMeter, i.totalPrice]),

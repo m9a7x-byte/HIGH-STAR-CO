@@ -3,11 +3,120 @@ import { test, expect } from '@playwright/test';
 
 const ordersUrl = '/tests/browser/index.html?view=admin&tab=orders&orderEntryPreview';
 
+async function openOrderWithCartons(page) {
+    await page.goto(ordersUrl);
+    await page.getByRole('button', { name: 'إضافة طلب يدوي' }).click();
+    const dialog = page.getByRole('dialog', { name: 'إنشاء طلب يدوي جديد' });
+    await dialog.getByRole('button', { name: 'الكل', exact: true }).click();
+    await dialog.getByText('وكيل اختبار', { exact: true }).click();
+    await dialog.getByPlaceholder('بحث بكود المنتج...').fill('TEST-1');
+    await dialog.getByRole('button', { name: /منتج اختبار 1/ }).click();
+    const draft = dialog.getByRole('form', { name: 'كمية المنتج' });
+    await draft.getByLabel('كرتون', { exact: true }).fill('2');
+    await draft.getByLabel('أمتار (إضافي)', { exact: true }).fill('3');
+    await draft.getByRole('button', { name: 'إضافة للسلة' }).click();
+    return dialog;
+}
+
+const savedOrders = page => page.evaluate(() => window.__testCalls.filter(call => call.name === 'createOrder'));
+const changeCatalog = (page, pricePerCarton, pricePerMeter) => page.evaluate(({ pricePerCarton, pricePerMeter }) => {
+    const product = window.__fixtureDb.products[0];
+    window.__catalogPriceRows = [{ ...product, prices: { ...product.prices, 'عادي': { pricePerCarton, pricePerMeter } } }];
+}, { pricePerCarton, pricePerMeter });
+
 test.beforeEach(async ({ page }) => {
     await page.route('**/*', route => {
         const url = new URL(route.request().url());
         return url.hostname === '127.0.0.1' || ['data:', 'blob:'].includes(url.protocol) ? route.continue() : route.abort();
     });
+});
+
+test('waits for a decision and refreshes the quote if the catalog changes again', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const dialog = await openOrderWithCartons(page);
+    await changeCatalog(page, 23, 2.15);
+    await dialog.getByRole('button', { name: 'إنشاء الطلب', exact: true }).click();
+    const review = page.getByRole('dialog', { name: 'تغيّرت أسعار الكتالوج' });
+    await expect(review).toBeVisible();
+    await expect(review).toContainText('$20.00');
+    await expect(review).toContainText('$23.00');
+    expect(await savedOrders(page)).toHaveLength(0);
+
+    await changeCatalog(page, 24, 2.2);
+    await review.getByRole('button', { name: 'اعتمد سعر الكتالوج واحفظ' }).click();
+    await expect(review).toContainText('$24.00');
+    expect(await savedOrders(page)).toHaveLength(0);
+
+    await review.getByRole('button', { name: 'اعتمد سعر الكتالوج واحفظ' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(review).toBeHidden();
+    const calls = await savedOrders(page);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args[6].items[0]).toMatchObject({ unitPriceCarton: 24, unitPriceMeter: 2.2, totalPrice: 54.6 });
+    expect(calls[0].args[6].items[0]).not.toHaveProperty('catalogPrices');
+    expect(calls[0].args[6].catalogSnapshot['1'].prices['عادي']).toEqual({ pricePerCarton: 24, pricePerMeter: 2.2 });
+});
+
+test('can return to the draft and explicitly keep its prices', async ({ page }) => {
+    const dialog = await openOrderWithCartons(page);
+    await changeCatalog(page, 23, 2.15);
+    await dialog.getByRole('button', { name: 'إنشاء الطلب', exact: true }).click();
+    const review = page.getByRole('dialog', { name: 'تغيّرت أسعار الكتالوج' });
+    await review.getByRole('button', { name: 'رجوع للمسودة' }).click();
+    await expect(review).toBeHidden();
+    await expect(dialog).toBeVisible();
+    expect(await savedOrders(page)).toHaveLength(0);
+    await dialog.getByRole('button', { name: 'إنشاء الطلب', exact: true }).click();
+    await review.getByRole('button', { name: 'ثبّت سعر المسودة واحفظ' }).click();
+    await expect(dialog).toBeHidden();
+    const calls = await savedOrders(page);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args[6].items[0]).toMatchObject({
+        unitPriceCarton: 20, unitPriceMeter: 2, totalPrice: 46, priceAdjustmentNote: 'سعر يدوي'
+    });
+});
+
+test('preserves the draft after a failed catalog read and can retry', async ({ page }) => {
+    const dialog = await openOrderWithCartons(page);
+    const save = dialog.getByRole('button', { name: 'إنشاء الطلب', exact: true });
+    await page.evaluate(() => { window.__catalogPriceReadError = true; });
+    await save.click();
+    await expect(save).toBeEnabled();
+    await expect(dialog).toBeVisible();
+    expect(await savedOrders(page)).toHaveLength(0);
+    await page.evaluate(() => { window.__catalogPriceReadError = false; });
+    await save.click();
+    await expect(dialog).toBeHidden();
+    expect(await savedOrders(page)).toHaveLength(1);
+});
+
+test('shows confirmation failures inside the dialog and distinguishes fractional rates', async ({ page }) => {
+    const dialog = await openOrderWithCartons(page);
+    await changeCatalog(page, 23, 2.151);
+    await dialog.getByRole('button', { name: 'إنشاء الطلب', exact: true }).click();
+    const review = page.getByRole('dialog', { name: 'تغيّرت أسعار الكتالوج' });
+    await expect(review).toContainText('$2.151');
+    await page.evaluate(() => { window.__catalogPriceReadError = true; });
+    await review.getByRole('button', { name: 'اعتمد سعر الكتالوج واحفظ' }).click();
+    await expect(review.getByRole('alert')).toContainText('تعذّر التحقق من أسعار الكتالوج');
+    expect(await savedOrders(page)).toHaveLength(0);
+    await page.evaluate(() => { window.__catalogPriceReadError = false; });
+    await review.getByRole('button', { name: 'اعتمد سعر الكتالوج واحفظ' }).click();
+    await expect(review).toBeHidden();
+    expect((await savedOrders(page))[0].args[6].items[0].unitPriceMeter).toBe(2.151);
+});
+
+test('does not reinterpret drafted cartons as pieces when the sale unit changes', async ({ page }) => {
+    const dialog = await openOrderWithCartons(page);
+    await page.evaluate(() => {
+        const product = window.__fixtureDb.products[0];
+        window.__catalogPriceRows = [{ ...product, saleMode: 'PIECE', metersPerCarton: 0 }];
+    });
+    await dialog.getByRole('button', { name: 'إنشاء الطلب', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__testCalls.some(call => call.name === 'fetchProducts'))).toBe(true);
+    await expect(dialog.getByRole('button', { name: 'إنشاء الطلب', exact: true })).toBeEnabled();
+    expect(await savedOrders(page)).toHaveLength(0);
+    await expect(page.getByRole('dialog', { name: 'تغيّرت أسعار الكتالوج' })).toBeHidden();
 });
 
 test('sets quantities before adding each product and submits the chosen units', async ({ page }) => {
@@ -133,6 +242,9 @@ test('mixed foam units keep separate prices, quantities and shipping measurement
     await page.evaluate(() => {
         const product = window.__fixtureDb.products[0];
         product.prices = { ...product.prices, 'عادي': { pricePerCarton: 24.04, pricePerMeter: 2.4 } };
+        const carton = window.__fixtureDb.products.find(product => product.id === 8);
+        carton.metersPerCarton = 72;
+        carton.prices = { ...carton.prices, 'عادي': { pricePerCarton: 43.56, pricePerMeter: 0.61 } };
     });
     await page.getByRole('button', { name: 'إضافة طلب يدوي' }).click();
     const dialog = page.getByRole('dialog', { name: 'إنشاء طلب يدوي جديد' });
@@ -171,7 +283,7 @@ test('mixed foam units keep separate prices, quantities and shipping measurement
     expect(calls[0].args[1].map(({ qCartons, qMeters }) => [qCartons, qMeters])).toEqual([[2, 3.25], [0, 2.5], [1, 0], [4, 0]]);
     expect(calls[0].args[6].items.map(({ totalPrice, productSaleMode, productMetersPerCarton, unitPriceMeter }) =>
         [totalPrice, productSaleMode, productMetersPerCarton, unitPriceMeter])).toEqual([
-        [55.88, 'CARTON', 10, 2.4], [6.88, 'CARTON', 10, 2.75], [20, 'CARTON', 10, 2], [80, 'PIECE', 0, 0]
+        [55.88, 'CARTON', 10, 2.4], [6.88, 'CARTON', 10, 2.75], [43.56, 'CARTON', 72, 0.61], [80, 'PIECE', 0, 0]
     ]);
 
     await page.getByPlaceholder('بحث باسم الوكيل أو رقم الطلب...').fill('39');
@@ -183,12 +295,17 @@ test('mixed foam units keep separate prices, quantities and shipping measurement
     await expect(row('منتج اختبار 1')).toContainText('$24.04');
     await expect(row('فلين اختبار أمتار')).toContainText('$2.75');
     await expect(row('فلين اختبار أمتار')).toContainText('$6.88');
+    await expect(row('فلين اختبار كارتون').getByText(/سعر المتر المفرد/)).toHaveText('سعر المتر المفرد $0.61');
+    await expect(row('فلين اختبار كارتون').getByText(/سعر الكارتون/)).toHaveText('سعر الكارتون $43.56');
+    await expect(row('فلين اختبار كارتون')).not.toContainText('$0.60');
     await expect(row('فلين بالقطعة')).toContainText('قطعة');
-    await expect(invoice.locator('tfoot')).toContainText('$162.76');
+    await expect(row('فلين بالقطعة')).not.toContainText('سعر المتر المفرد');
+    await expect(row('فلين بالقطعة')).not.toContainText('سعر الكارتون');
+    await expect(invoice.locator('tfoot')).toContainText('$186.32');
     const shipping = invoice.getByRole('region', { name: 'تقدير سيارات النقل' });
     await expect(shipping.getByText('الأمتار الإضافية', { exact: true }).locator('..')).toContainText(new Intl.NumberFormat('ar').format(5.75));
     await expect(shipping.getByText('قطع الفلين', { exact: true }).locator('..')).toContainText(new Intl.NumberFormat('ar').format(4));
-    await expect(invoice.getByText('مجموع أمتار الكارتونات', { exact: true }).locator('..')).toContainText(new Intl.NumberFormat('ar').format(30));
+    await expect(invoice.getByText('مجموع أمتار الكارتونات', { exact: true }).locator('..')).toContainText(new Intl.NumberFormat('ar').format(92));
 
     const pendingDownload = page.waitForEvent('download');
     await invoice.getByRole('button', { name: 'تصدير PDF' }).click();

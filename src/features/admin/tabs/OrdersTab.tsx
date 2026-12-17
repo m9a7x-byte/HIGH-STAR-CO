@@ -21,7 +21,7 @@ import { ProductionConfirmationModal } from '../../../components/shared/Producti
 import { formatDate } from '../../../lib/dateUtils';
 import { sortOrderItemsByProductCode } from '../../../lib/orderItems';
 import { getAdjustedProductPrices } from '../../../lib/pricing';
-import { calculateLineTotal, calculateOrderTotals, roundMoney } from '../../../lib/orderMoney';
+import { calculateLineTotal, calculateOrderTotals, formatOrderUnitPrice, roundMoney } from '../../../lib/orderMoney';
 
 import { SpecialRequestEditor } from '../../../components/shared/SpecialRequestEditor';
 import { getSpecialRequestTitle, getSpecialRequestUnit } from '../../../lib/specialRequests';
@@ -29,6 +29,64 @@ import { getSpecialRequestTitle, getSpecialRequestUnit } from '../../../lib/spec
 type PriceEditScope = 'edit' | 'manual';
 type PriceField = 'unitPriceCarton' | 'unitPriceMeter';
 type PriceEditTarget = { scope: PriceEditScope; itemId: OrderItem['id']; field: PriceField; value: string };
+type CatalogPrices = ReturnType<typeof getAdjustedProductPrices>;
+type ManualOrderItem = OrderItem & { catalogPrices?: CatalogPrices; catalogCategory?: Product['category'] };
+type CatalogPriceChange = { item: OrderItem; current: CatalogPrices; unit: ReturnType<typeof getProductUnit> };
+type CatalogPriceChoice = 'catalog' | 'draft';
+
+const sameCatalogPrices = (a: CatalogPrices, b: CatalogPrices) =>
+    a.pricePerCarton === b.pricePerCarton && a.pricePerMeter === b.pricePerMeter;
+
+const ManualOrderPriceReview = ({ changes, saving, error, onCancel, onChoose }: {
+    changes: CatalogPriceChange[];
+    saving: boolean;
+    error: string;
+    onCancel: () => void;
+    onChoose: (choice: CatalogPriceChoice) => void;
+}) => {
+    const dialogRef = useRef<HTMLDialogElement>(null);
+    useEffect(() => {
+        const dialog = dialogRef.current;
+        dialog?.showModal();
+        return () => dialog?.close();
+    }, []);
+
+    return (
+        <dialog ref={dialogRef} aria-labelledby="catalog-price-review-title" aria-describedby="catalog-price-review-description"
+            onCancel={event => { event.preventDefault(); if (!saving) onCancel(); }}
+            className="m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto rounded-2xl bg-white p-4 text-slate-900 shadow-xl backdrop:bg-slate-950/60 sm:p-6">
+            <h2 id="catalog-price-review-title" className="text-lg font-black">تغيّرت أسعار الكتالوج</h2>
+            <p id="catalog-price-review-description" className="mt-1 text-sm text-slate-600">
+                راجع فرق الأسعار للأصناف أدناه واختر السعر الذي تريد حفظ الطلب به.
+            </p>
+            <ul className="my-4 space-y-3">
+                {changes.map(({ item, current, unit }) => (
+                    <li key={item.productId} className="rounded-xl border border-slate-200 p-3">
+                        <p className="font-bold">{item.productName || item.productCode} <bdi className="font-normal">{item.productDimensions}</bdi></p>
+                        <dl className="mt-2 grid grid-cols-2 gap-3 text-sm">
+                            {[
+                                { label: 'سعر المسودة', unitPrice: item.unitPriceCarton, meterPrice: item.unitPriceMeter },
+                                { label: 'سعر الكتالوج الحالي', unitPrice: current.pricePerCarton, meterPrice: current.pricePerMeter }
+                            ].map(({ label, unitPrice, meterPrice }) => (
+                                <div key={label}>
+                                    <dt className="mb-1 font-bold">{label}</dt>
+                                    <dd><bdi dir="ltr">${formatOrderUnitPrice(unitPrice)}</bdi> / {unit}</dd>
+                                    {unit === 'كارتون' && <dd><bdi dir="ltr">${formatOrderUnitPrice(meterPrice)}</bdi> / متر مفرد</dd>}
+                                </div>
+                            ))}
+                        </dl>
+                    </li>
+                ))}
+            </ul>
+            {error && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm font-bold text-red-800">{error}</p>}
+            <div className="flex flex-wrap justify-end gap-2">
+                <Button type="button" variant="secondary" autoFocus disabled={saving} onClick={onCancel}>رجوع للمسودة</Button>
+                <Button type="button" variant="secondary" disabled={saving} onClick={() => onChoose('draft')}>ثبّت سعر المسودة واحفظ</Button>
+                <Button type="button" disabled={saving} onClick={() => onChoose('catalog')}>اعتمد سعر الكتالوج واحفظ</Button>
+            </div>
+        </dialog>
+    );
+};
 
 const PRICE_CHANGE_PERCENTAGES = [5, 10];
 const manualQuantityLabels = {
@@ -125,7 +183,9 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
     // Manual Order State
     const [manualOrderModal, setManualOrderModal] = useState(false);
     const [manualOrderAgentId, setManualOrderAgentId] = useState<number | 'ALL'>('ALL');
-    const [manualOrderItems, setManualOrderItems] = useState<OrderItem[]>([]);
+    const [manualOrderItems, setManualOrderItems] = useState<ManualOrderItem[]>([]);
+    const [catalogPriceChanges, setCatalogPriceChanges] = useState<CatalogPriceChange[]>([]);
+    const [catalogPriceError, setCatalogPriceError] = useState('');
     const [manualDiscount, setManualDiscount] = useState<number>(0);
     const [manualDiscountType, setManualDiscountType] = useState<'FIXED' | 'PERCENT'>('FIXED');
     const [manualOrderSearch, setManualOrderSearch] = useState('');
@@ -598,7 +658,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
         if (quantityCartons + quantityMeters <= 0) { toast.error('أدخل كمية أكبر من صفر'); return; }
 
         const prices = getAdjustedProductPrices(p, agent.agentDetails);
-        const newItem = {
+        const newItem: ManualOrderItem = {
             id: Date.now(),
             productId: p.id,
             productCode: p.code, productName: p.name, productPaintType: p.paintType, ...snapshotProductUnits(p),
@@ -607,6 +667,8 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
             quantityMeters,
             unitPriceCarton: prices.pricePerCarton,
             unitPriceMeter: prices.pricePerMeter,
+            catalogPrices: prices,
+            catalogCategory: p.category,
             totalPrice: calculateLineTotal(quantityCartons, prices.pricePerCarton, quantityMeters, prices.pricePerMeter),
             priceAdjustmentNote: prices.increasePercent > 0 ? `زيادة ${prices.increasePercent}%` : undefined,
             isSpecialRequest: false
@@ -630,11 +692,14 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
         }));
     };
 
-    const handleCreateManualOrder = async () => {
+    const handleCreateManualOrder = async (priceChoice?: CatalogPriceChoice) => {
         if (manualBusy.current || priceEditTarget || selectedManualProduct) return;
         if (manualOrderAgentId === 'ALL') { toast.error('يرجى تحديد الوكيل'); return; }
         if (manualOrderItems.length === 0) { toast.error('السلة فارغة'); return; }
+        setCatalogPriceError('');
         try {
+            const regularItems = manualOrderItems.filter(item => !item.isSpecialRequest);
+            const draftProducts = new Map<string, Product>();
             for (const item of manualOrderItems) {
                 const { quantityCartons, quantityMeters, productId, isSpecialRequest } = item;
                 if (!Number.isFinite(quantityCartons + quantityMeters) || quantityCartons + quantityMeters <= 0) {
@@ -644,10 +709,50 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                 const product = products.find((p: Product) => String(p.id) === String(productId));
                 if (!product) throw new Error(`المنتج غير موجود: ${item.productCode}`);
                 validateProductQuantities(product, db.categories, quantityCartons, quantityMeters);
+                draftProducts.set(String(product.id), product);
             }
             manualBusy.current = true;
             setIsManualSaving(true);
-            const itemsPayload = manualOrderItems.map(i => ({
+            const agentDetails = agents.find((agent: { id: string | number }) => agent.id === manualOrderAgentId)?.agentDetails;
+            if (regularItems.length && !agentDetails) throw new Error('بيانات تسعير الوكيل غير متوفرة.');
+            const livePrices = await db.loadOrderCatalogPrices(regularItems.map(item => item.productId));
+            const liveProducts = new Map(livePrices.map(product => [String(product.id), product]));
+            const changes: CatalogPriceChange[] = [];
+            for (const item of regularItems) {
+                const key = String(item.productId);
+                const product = liveProducts.get(key);
+                if (!product || !item.catalogPrices) throw new Error(`تعذّر التحقق من سعر ${item.productCode} ${item.productDimensions}.`);
+                const liveMode = product.sale_mode ?? 'CARTON';
+                const liveMetersPerCarton = liveMode === 'PIECE' ? 0 : Number(product.meters_per_carton ?? 0);
+                if (liveMode !== item.productSaleMode || liveMetersPerCarton !== item.productMetersPerCarton || product.category !== item.catalogCategory) {
+                    await db.fetchProducts();
+                    throw new Error(`تغيّرت بيانات التعبئة أو وحدة بيع ${item.productCode} ${item.productDimensions}. احذف السطر وأضف الصنف مجدداً.`);
+                }
+                const current = getAdjustedProductPrices(product, agentDetails);
+                if (!sameCatalogPrices(item.catalogPrices, current)) {
+                    changes.push({ item, current, unit: getProductUnit(draftProducts.get(key), db.categories, item.productSaleMode) });
+                }
+            }
+            const reviewedPricesStillMatch = changes.length === catalogPriceChanges.length
+                && changes.every(({ item, current }, index) =>
+                    item.productId === catalogPriceChanges[index].item.productId && sameCatalogPrices(current, catalogPriceChanges[index].current));
+            if (priceChoice ? !reviewedPricesStillMatch : changes.length > 0) {
+                setCatalogPriceChanges(changes);
+                if (!changes.length) toast.info('تغيّرت أسعار الكتالوج مجدداً. راجع المسودة ثم أعد الحفظ.');
+                return;
+            }
+
+            const changesByProduct = new Map(changes.map(change => [String(change.item.productId), change.current]));
+            const pricedItems = manualOrderItems.map(({ catalogPrices, catalogCategory, ...item }: ManualOrderItem) => {
+                const current = changesByProduct.get(String(item.productId));
+                if (!current || item.isSpecialRequest) return item;
+                if (priceChoice === 'draft') return { ...item, priceAdjustmentNote: item.priceAdjustmentNote || 'سعر يدوي' };
+                const note = current.increasePercent > 0 ? `زيادة ${current.increasePercent}%` : undefined;
+                const updated = withItemPrices(item, current.pricePerCarton, current.pricePerMeter, note);
+                if (!updated) throw new Error(`سعر مادة الطلب غير صحيح: ${item.productCode}`);
+                return { ...updated, priceAdjustmentNote: note };
+            });
+            const itemsPayload = pricedItems.map(i => ({
                 productId: i.productId,
                 paintColor: i.paintColor,
                 productMetersPerCarton: i.productMetersPerCarton,
@@ -659,16 +764,26 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                 specialRequestDetails: i.specialRequestDetails
             }));
             await db.createOrder(manualOrderAgentId, itemsPayload, 0, true, currentUser?.fullName, currentUser?.id, {
-                items: manualOrderItems, discountValue: manualDiscount, discountType: manualDiscountType
+                items: pricedItems, discountValue: manualDiscount, discountType: manualDiscountType,
+                catalogSnapshot: liveProducts.size ? Object.fromEntries(liveProducts) : undefined
             });
 
             toast.success('تم إنشاء الطلب اليدوي بنجاح');
+            setCatalogPriceChanges([]);
             setManualOrderModal(false);
             setManualOrderItems([]);
             setManualOrderAgentId('ALL');
             setManualProductDraft(null);
             setManualOrderSearch('');
-        } catch (err: any) { toast.error(err.message); } finally { manualBusy.current = false; setIsManualSaving(false); }
+        } catch (err: unknown) {
+            const message = typeof err === 'object' && err && 'message' in err && typeof err.message === 'string'
+                ? err.message : 'تعذّر حفظ الطلب اليدوي.';
+            if (priceChoice) setCatalogPriceError(message);
+            else toast.error(message);
+        } finally {
+            manualBusy.current = false;
+            setIsManualSaving(false);
+        }
     };
 
     return (
@@ -1243,7 +1358,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
             {/* --- MANUAL ORDER MODAL --- */}
             {manualOrderModal && (
                 <div className="fixed inset-0 bg-[#0e3c63]/40 backdrop-blur-md z-[300] flex items-center justify-center p-4 !mt-0">
-                    <div role="dialog" aria-modal="true" aria-labelledby="manual-order-title" className="bg-white rounded-[2.5rem] w-full max-w-6xl shadow-2xl overflow-hidden flex flex-col h-[90dvh] border border-white/20">
+                    <div role="dialog" aria-modal="true" aria-labelledby="manual-order-title" inert={isManualSaving} className="bg-white rounded-[2.5rem] w-full max-w-6xl shadow-2xl overflow-hidden flex flex-col h-[90dvh] border border-white/20">
                         <div className="p-6 bg-gradient-to-br from-[#0e3c63] to-[#1a4d7a] text-white flex justify-between items-center shrink-0">
                             <div className="flex items-center gap-4">
                                 <div className="p-3 bg-white/10 rounded-2xl shadow-inner"><Plus size={24} /></div>
@@ -1474,7 +1589,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                             </div>
                                             <div className="space-y-4 p-5 rounded-3xl bg-white/5 border border-white/10 relative overflow-hidden"><div className="absolute top-0 right-0 p-2 opacity-10"><Tag size={40} /></div><label className="block text-[10px] font-black text-amber-300 uppercase tracking-widest flex items-center gap-2"><Percent size={14} /> خصم إضافي</label><div className="flex gap-2"><div className="flex-1 relative"><input type="number" value={manualDiscount} onChange={e => setManualDiscount(Math.max(0, Number(e.target.value)))} className="w-full h-12 bg-white/10 border border-white/10 rounded-xl px-4 font-black font-mono text-white outline-none focus:bg-white/20" placeholder="0" /><span className="absolute left-3 top-1/2 -translate-y-1/2 text-white/30 text-xs font-black">{manualDiscountType === 'PERCENT' ? '%' : '$'}</span></div><div className="flex bg-white/5 rounded-xl p-1 border border-white/10"><button type="button" onClick={() => setManualDiscountType('FIXED')} className={`px-3 rounded-lg text-[10px] font-black transition-all ${manualDiscountType === 'FIXED' ? 'bg-white text-[#0e3c63]' : 'text-blue-200'}`}>مبلغ</button><button type="button" onClick={() => setManualDiscountType('PERCENT')} className={`px-3 rounded-lg text-[10px] font-black transition-all ${manualDiscountType === 'PERCENT' ? 'bg-white text-[#0e3c63]' : 'text-blue-200'}`}>%</button></div></div></div>
                                             <div className="bg-emerald-400/10 p-5 rounded-2xl border border-emerald-400/20 text-center"><p className="text-emerald-400 text-[10px] font-black uppercase tracking-widest mb-1">الصافي النهائي</p><h2 className="text-4xl font-black font-mono text-emerald-400 tracking-tighter">${manualFinalTotal.toLocaleString()}</h2></div>
-                                            <Button disabled={isManualSaving || Boolean(priceEditTarget) || Boolean(selectedManualProduct)} onClick={handleCreateManualOrder} className="w-full h-16 bg-emerald-500 hover:bg-emerald-600 text-white text-lg font-black rounded-2xl shadow-xl transition-all group flex items-center justify-center gap-3"><Save size={22} /> إنشاء الطلب</Button>
+                                            <Button disabled={isManualSaving || Boolean(priceEditTarget) || Boolean(selectedManualProduct)} onClick={() => void handleCreateManualOrder()} className="w-full h-16 bg-emerald-500 hover:bg-emerald-600 text-white text-lg font-black rounded-2xl shadow-xl transition-all group flex items-center justify-center gap-3"><Save size={22} /> إنشاء الطلب</Button>
                                         </div>
                                     </div>
                                 </div>
@@ -1484,6 +1599,10 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                 </div>
             )}
 
+            {catalogPriceChanges.length > 0 && (
+                <ManualOrderPriceReview changes={catalogPriceChanges} saving={isManualSaving} error={catalogPriceError}
+                    onCancel={() => setCatalogPriceChanges([])} onChoose={choice => void handleCreateManualOrder(choice)} />
+            )}
             {productionConfirmationOrder && (
                 <ProductionConfirmationModal
                     order={productionConfirmationOrder}

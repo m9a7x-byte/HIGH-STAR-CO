@@ -7,7 +7,7 @@ import { Button } from '../ui';
 import { Order } from '../../types';
 import { db } from '../../lib/db';
 import { sortOrderItemsByProductCode } from '../../lib/orderItems';
-import { roundMoney } from '../../lib/orderMoney';
+import { formatOrderUnitPrice } from '../../lib/orderMoney';
 import { getSpecialRequestMeasurements, getSpecialRequestTitle, getSpecialRequestUnit } from '../../lib/specialRequests';
 import { getRequiredVehicles, getShippingLoad, getVehicleFillPercentage, getVehicleOptions } from '../../lib/shipping';
 import { createPortal, flushSync } from 'react-dom';
@@ -90,14 +90,7 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, allowPdfExport
         const metersPerCarton = item.isSpecialRequest ? special.metersPerCarton : Number(item.productMetersPerCarton ?? product?.metersPerCarton ?? 0);
         const cartonMeters = item.isSpecialRequest ? special.cartonMeters : (isUnitPriced ? 0 : quantity * metersPerCarton);
         const looseMeters = item.isSpecialRequest ? special.looseMeters : (isUnitPriced ? 0 : Number(item.quantityMeters || 0));
-        const cartonMeterPrice = metersPerCarton > 0 ? item.unitPriceCarton / metersPerCarton : undefined;
-        const unitPriceMeter = looseMeters > 0
-            ? item.unitPriceMeter ?? cartonMeterPrice ?? 0
-            : cartonMeterPrice ?? item.unitPriceMeter ?? 0;
-        const showCartonPrice = !isUnitPriced && quantity > 0 &&
-            (cartonMeterPrice === undefined || roundMoney(item.unitPriceCarton) !== roundMoney(roundMoney(unitPriceMeter) * metersPerCarton));
-
-        return { item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, unitPriceMeter, showCartonPrice, equivalentCartons: special.equivalentCartons };
+        return { item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, equivalentCartons: special.equivalentCartons };
     });
     const unitTotals: Record<keyof typeof quantityUnitKeys, number> = { كارتون: 0, قطعة: 0, كيس: 0, سطلة: 0, وحدة: 0, متر: 0 };
     let cartonMetersTotal = 0;
@@ -461,12 +454,12 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, allowPdfExport
                                         <th className="p-3 print:p-1.5 text-center">{t('invoice.th_individual_meters')}</th>
                                         <th className="p-3 print:p-1.5 text-center">{t('invoice.th_meters_per_carton')}</th>
                                         <th className="p-3 print:p-1.5 text-center">{t('invoice.th_total_meters')}</th>
-                                        <th className="p-3 print:p-1.5 text-center price-col">سعر المتر / الوحدة</th>
+                                        <th className="p-3 print:p-1.5 text-center price-col">{t('invoice.th_unit_price')}</th>
                                         <th className="p-3 print:p-1.5 text-left price-col">{t('invoice.th_total_price')}</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-gray-100 print:divide-gray-400">
-                                    {invoiceLines.map(({ item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, unitPriceMeter, showCartonPrice, equivalentCartons }, index) => (
+                                    {invoiceLines.map(({ item, product, isUnitPriced, unit, quantity, metersPerCarton, cartonMeters, looseMeters, equivalentCartons }, index) => (
                                         <React.Fragment key={item.id}>
                                             <tr className={`text-sm print:text-[11px] ${item.isSpecialRequest ? 'bg-amber-50 print:bg-white' : ''}`}>
                                                 <td className="p-3 print:p-1.5 text-center font-mono font-bold text-gray-400 print:text-black border-l print:border-gray-300">
@@ -506,14 +499,18 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, allowPdfExport
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-center font-mono price-col">
                                                     {isUnitPriced ? (
-                                                        item.unitPriceCarton > 0 ? `$${item.unitPriceCarton}` : <span className="text-xs text-amber-600 font-black">{t('invoice.pending_pricing')}</span>
-                                                    ) : (metersPerCarton > 0 || looseMeters > 0 || !showCartonPrice) && (
-                                                        unitPriceMeter > 0 ? `$${unitPriceMeter % 1 === 0 ? unitPriceMeter : unitPriceMeter.toFixed(2)}` : <span className="text-xs text-amber-600 font-black">{t('invoice.pending_pricing')}</span>
-                                                    )}
-                                                    {showCartonPrice && (
-                                                        <span className="block text-[10px] font-bold text-slate-600">
-                                                            {t('orders.price_per_carton')} <bdi dir="ltr">${formatAmount(item.unitPriceCarton)}</bdi>
-                                                        </span>
+                                                        item.unitPriceCarton > 0 ? <bdi dir="ltr">${formatOrderUnitPrice(item.unitPriceCarton)}</bdi> : <span className="text-xs text-amber-600 font-black">{t('invoice.pending_pricing')}</span>
+                                                    ) : item.unitPriceCarton > 0 || item.unitPriceMeter > 0 ? (
+                                                        <div className="space-y-1 text-[11px] leading-tight print:text-[9px]">
+                                                            <span className="block whitespace-nowrap">
+                                                                {t('invoice.loose_meter_price')} <bdi dir="ltr">{(item.unitPriceMeter > 0 || looseMeters > 0) && Number.isFinite(item.unitPriceMeter) ? `$${formatOrderUnitPrice(item.unitPriceMeter)}` : '—'}</bdi>
+                                                            </span>
+                                                            <span className="block whitespace-nowrap">
+                                                                {t('orders.price_per_carton')} <bdi dir="ltr">{(item.unitPriceCarton > 0 || quantity > 0) && Number.isFinite(item.unitPriceCarton) ? `$${formatOrderUnitPrice(item.unitPriceCarton)}` : '—'}</bdi>
+                                                            </span>
+                                                        </div>
+                                                    ) : (
+                                                        <span className="text-xs text-amber-600 font-black">{t('invoice.pending_pricing')}</span>
                                                     )}
                                                 </td>
                                                 <td className="p-3 print:p-1.5 text-left font-mono font-black price-col">

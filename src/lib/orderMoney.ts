@@ -1,5 +1,10 @@
 export const roundMoney = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
 
+export const formatOrderUnitPrice = new Intl.NumberFormat(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 20
+}).format;
+
 export const calculateLineTotal = (quantity: number, unitPrice: number, meters = 0, meterPrice = 0) =>
     roundMoney(quantity * unitPrice + meters * meterPrice);
 
