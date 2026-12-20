@@ -15,7 +15,7 @@ import {
 
 import { Badge, Button } from '../../../components/ui';
 import { db } from '../../../lib/db';
-import { Order, OrderItem, Product, ProductionStatus } from '../../../types';
+import { Order, OrderItem, PaymentStatus, Product, ProductionStatus } from '../../../types';
 
 type MergeFilter = 'COMPLETED' | 'NOT_COMPLETED';
 type PrintMode = 'with-price' | 'no-price' | null;
@@ -117,6 +117,7 @@ export const InvoiceMergeTab = ({ orders, products, onViewOrder }: InvoiceMergeT
 
         return [...orders]
             .filter(order => {
+                if (order.paymentStatus === PaymentStatus.CANCELLED) return false;
                 const matchesFilter = filter === 'COMPLETED'
                     ? order.productionStatus === ProductionStatus.COMPLETED
                     : order.productionStatus !== ProductionStatus.COMPLETED;

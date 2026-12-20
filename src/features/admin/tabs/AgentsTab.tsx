@@ -1382,7 +1382,8 @@ export const AgentsTab = ({ agents, orders, renderDeleteOrder, selectedAgent, ag
                                         </thead>
                                         <tbody className="divide-y divide-gray-50 bg-white">
                                             {currentAgentOrders.map((order: Order) => {
-                                                const remaining = Math.max((order.totalAmount || 0) - (order.paidAmount || 0), 0);
+                                                const isCancelled = order.paymentStatus === PaymentStatus.CANCELLED;
+                                                const remaining = isCancelled ? 0 : Math.max((order.totalAmount || 0) - (order.paidAmount || 0), 0);
                                                 return (
                                                     <tr key={order.id} className="hover:bg-blue-50/30 transition-all">
                                                         <td className="p-6 pr-10">
@@ -1395,8 +1396,8 @@ export const AgentsTab = ({ agents, orders, renderDeleteOrder, selectedAgent, ag
                                                         </td>
                                                         <td className="p-6">
                                                             <div className="flex flex-col gap-2 items-start">
-                                                                <Badge color={order.productionStatus === ProductionStatus.COMPLETED ? 'blue' : 'gray'}>{ProductionStatusLabels[order.productionStatus]}</Badge>
-                                                                <Badge color={order.productionStatus !== ProductionStatus.COMPLETED ? 'gray' : remaining <= 0 ? 'green' : 'yellow'}>{order.productionStatus !== ProductionStatus.COMPLETED ? 'غير مفوتر' : remaining <= 0 ? 'مسدد' : 'دين'}</Badge>
+                                                                <Badge color={isCancelled ? 'red' : order.productionStatus === ProductionStatus.COMPLETED ? 'blue' : 'gray'}>{isCancelled ? t('payment_status.cancelled') : ProductionStatusLabels[order.productionStatus]}</Badge>
+                                                                {!isCancelled && <Badge color={order.productionStatus !== ProductionStatus.COMPLETED ? 'gray' : remaining <= 0 ? 'green' : 'yellow'}>{order.productionStatus !== ProductionStatus.COMPLETED ? 'غير مفوتر' : remaining <= 0 ? 'مسدد' : 'دين'}</Badge>}
                                                             </div>
                                                         </td>
                                                         <td className="p-6 text-left font-mono font-black text-[#0e3c63]" dir="ltr">${(order.totalAmount || 0).toLocaleString()}</td>
@@ -1406,8 +1407,8 @@ export const AgentsTab = ({ agents, orders, renderDeleteOrder, selectedAgent, ag
                                                             <div className="flex items-center justify-center gap-2 rounded-2xl border border-gray-100 bg-gray-50/70 p-2 w-fit mx-auto">
                                                                 <button onClick={() => onViewOrder(order)} className="p-2 rounded-lg text-gray-400 hover:text-[#0e3c63] hover:bg-blue-50 transition-all" title="عرض الطلب"><Eye size={16} /></button>
                                                                 {canEdit && remaining > 0 && <button onClick={() => setAgentOrderPaymentModal({ order, amount: '', editingPaymentId: null, editAmount: '' })} className="p-2 rounded-lg text-emerald-600 hover:bg-emerald-50 transition-all" title="إضافة دفعة"><CreditCard size={16} /></button>}
-                                                                {canEditOrders && order.productionStatus !== ProductionStatus.COMPLETED && <button onClick={() => openAgentOrderEditModal(order)} className="p-2 rounded-lg text-blue-500 hover:bg-blue-50 transition-all" title="تعديل الطلب"><Edit3 size={16} /></button>}
-                                                                {canChangeOrderStatus && <button type="button" onClick={() => setOrderStatusModal({ order, nextStatus: order.productionStatus })} className="p-2 rounded-lg text-amber-700 hover:bg-amber-100 transition-all" title="تغيير حالة الطلب" aria-label="تغيير حالة الطلب"><RotateCcw size={17} /></button>}
+                                                                {!isCancelled && canEditOrders && order.productionStatus !== ProductionStatus.COMPLETED && <button onClick={() => openAgentOrderEditModal(order)} className="p-2 rounded-lg text-blue-500 hover:bg-blue-50 transition-all" title="تعديل الطلب"><Edit3 size={16} /></button>}
+                                                                {!isCancelled && canChangeOrderStatus && <button type="button" onClick={() => setOrderStatusModal({ order, nextStatus: order.productionStatus })} className="p-2 rounded-lg text-amber-700 hover:bg-amber-100 transition-all" title="تغيير حالة الطلب" aria-label="تغيير حالة الطلب"><RotateCcw size={17} /></button>}
                                                                 {renderDeleteOrder(order)}
                                                             </div>
                                                         </td>

@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import React, { useState, useEffect, useRef } from 'react';
 import { Download, Package, X, Printer, Sparkles, MessageSquare, Truck } from 'lucide-react';
 import { Button } from '../ui';
-import { Order } from '../../types';
+import { Order, PaymentStatus } from '../../types';
 import { db } from '../../lib/db';
 import { sortOrderItemsByProductCode } from '../../lib/orderItems';
 import { formatOrderUnitPrice } from '../../lib/orderMoney';
@@ -33,6 +33,7 @@ const quantityUnitKeys = {
 
 export const InvoiceModal = ({ order, onClose, allowPrint = true, allowPdfExport = false, respectPrintSetting = true }: InvoiceModalProps) => {
     const { t, i18n } = useTranslation();
+    const cancelled = order?.paymentStatus === PaymentStatus.CANCELLED;
 
     const systemConfigs = db.vehicleConfig;
 
@@ -311,7 +312,7 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, allowPdfExport
                         <div className="invoice-heading mb-8 print:mb-4 border-b pb-4 print:pb-2 border-gray-200 print:border-black">
                             {/* Centered Title */}
                             <div className="text-center mb-6 print:mb-6">
-                                <h1 className="text-xl font-black text-black inline-block border-b-2 border-black pb-1">{t('invoice.invoice_title')}</h1>
+                                <h1 className="text-xl font-black text-black inline-block border-b-2 border-black pb-1">{t('invoice.invoice_title')}{cancelled && ` · ${t('payment_status.cancelled')}`}</h1>
                             </div>
 
                             <div className="invoice-meta flex justify-between items-start gap-3 dir-rtl px-1 sm:px-4 print:px-0">
@@ -362,7 +363,7 @@ export const InvoiceModal = ({ order, onClose, allowPrint = true, allowPdfExport
                             </div>
                             <div className="bg-red-50 px-1 py-2 sm:p-4 rounded-xl sm:rounded-2xl text-center border border-red-100 text-red-700">
                                 <p className="text-[10px] font-black uppercase mb-1 opacity-70">{t('invoice.remaining_amount')}</p>
-                                <p dir="ltr" className="text-xs sm:text-xl font-black font-mono">${formatAmount((order.totalAmount || 0) - (order.paidAmount || 0))}</p>
+                                <p dir="ltr" className="text-xs sm:text-xl font-black font-mono">${formatAmount(cancelled ? 0 : (order.totalAmount || 0) - (order.paidAmount || 0))}</p>
                             </div>
                         </div>
 

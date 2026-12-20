@@ -15,6 +15,7 @@ import { UserRole, ProductionStatus, PaymentStatus, Order, User as UserType } fr
 import { Button, Badge } from '../../components/ui';
 import { InvoiceModal } from '../../components/shared/InvoiceModal';
 import { OrderDeleteButton, OrderDeleteDialog } from './components/OrderDeleteAction';
+import type { PaidOrderCancellationMode } from './components/OrderDeleteAction';
 import carbonFibre from '../../assets/patterns/carbon-fibre.png';
 
 // Tabs
@@ -64,7 +65,7 @@ export const AdminDashboard = ({ activeTab, setActiveTab }: AdminDashboardProps)
     const [confirmStatus, setConfirmStatus] = useState<{ id: number, type: 'payment' | 'production', val: string } | null>(null);
     const [deleteOrderConfirm, setDeleteOrderConfirm] = useState<Order | null>(null);
     const [isDeletingOrder, setIsDeletingOrder] = useState(false);
-    const [deleteOrderError, setDeleteOrderError] = useState(false);
+    const [deleteOrderError, setDeleteOrderError] = useState('');
     const deletingOrder = useRef(false);
     const [settingsConfirm, setSettingsConfirm] = useState<{ key: string, val: any, title: string, message: string, icon: any, color: string } | null>(null);
 
@@ -137,22 +138,34 @@ export const AdminDashboard = ({ activeTab, setActiveTab }: AdminDashboardProps)
     };
 
     const renderDeleteOrder = (order: Order) => {
-        if (!canDeleteOrders || order.productionStatus === ProductionStatus.COMPLETED) return null;
-        return <OrderDeleteButton onClick={() => { setDeleteOrderError(false); setDeleteOrderConfirm(order); }} />;
+        if (!canDeleteOrders || order.productionStatus === ProductionStatus.COMPLETED || order.paymentStatus === PaymentStatus.CANCELLED) return null;
+        return <OrderDeleteButton onClick={() => { setDeleteOrderError(''); setDeleteOrderConfirm(order); }} />;
     };
 
-    const handleDeleteOrder = async () => {
+    const agentBalance = agents.find(agent => String(agent.id) === String(deleteOrderConfirm?.agentId))?.agentDetails?.currentBalance;
+    const cancellationBalance = agentBalance == null || !Number.isFinite(Number(agentBalance)) ? null : Number(Number(agentBalance).toFixed(2));
+    const canRefundCash = hasPermission('ADD_SAFE_TX');
+    const handleDeleteOrder = async (mode?: PaidOrderCancellationMode) => {
         if (!deleteOrderConfirm || !staffUser || !canDeleteOrders || deletingOrder.current) return;
+        if (mode === 'cash' && (!canRefundCash || cancellationBalance === null)) return;
         deletingOrder.current = true;
         setIsDeletingOrder(true);
-        setDeleteOrderError(false);
+        setDeleteOrderError('');
         try {
-            await db.deleteOrder(staffUser.id, deleteOrderConfirm.id);
-            toast.success(t('orders.delete_order_success'));
+            if (mode) {
+                await db.cancelPaidOrder(deleteOrderConfirm, mode, cancellationBalance);
+                toast.success(t(mode === 'cash' ? 'orders.cancel_cash_success' : 'orders.cancel_credit_success'));
+            } else {
+                await db.deleteOrder(staffUser.id, deleteOrderConfirm.id);
+                toast.success(t('orders.delete_order_success'));
+            }
             setDeleteOrderConfirm(null);
         } catch (err) {
-            console.error('Delete order failed:', err);
-            setDeleteOrderError(true);
+            console.error('Remove order failed:', err);
+            const fallback = t(mode ? 'orders.cancel_paid_failed' : 'orders.delete_order_failed');
+            const knownError = mode && err && typeof err === 'object' && 'code' in err && (err.code === 'P0001' || err.code === '42501')
+                && 'message' in err && typeof err.message === 'string' && /[؀-ۿ]/.test(err.message) ? err.message : fallback;
+            setDeleteOrderError(knownError);
         } finally {
             deletingOrder.current = false;
             setIsDeletingOrder(false);
@@ -175,7 +188,8 @@ export const AdminDashboard = ({ activeTab, setActiveTab }: AdminDashboardProps)
     };
 
     const stats = useMemo(() => {
-        const monthlyOrders = orders.filter(o => {
+        const activeOrders = orders.filter(order => order.paymentStatus !== PaymentStatus.CANCELLED);
+        const monthlyOrders = activeOrders.filter(o => {
             const d = new Date(o.createdAt);
             return d.getMonth() === new Date().getMonth() && d.getFullYear() === new Date().getFullYear();
         });
@@ -183,11 +197,11 @@ export const AdminDashboard = ({ activeTab, setActiveTab }: AdminDashboardProps)
             totalOrders: monthlyOrders.length,
             totalRevenue: monthlyOrders.filter(isRecognizedOrder).reduce((acc, o) => acc + Number(o.totalAmount || 0), 0),
             paidRevenue: ledgerFinancialTotals(allTransactions.filter(tx => { const date = new Date(tx.createdAt); const now = new Date(); return date.getMonth() === now.getMonth() && date.getFullYear() === now.getFullYear(); })).received,
-            activeProduction: orders.filter(o => o.productionStatus === ProductionStatus.WAITING || o.productionStatus === ProductionStatus.IN_PROGRESS).length,
-            pendingTransferCount: orders.filter(o => o.productionStatus === ProductionStatus.PENDING_TRANSFER).length,
+            activeProduction: activeOrders.filter(o => o.productionStatus === ProductionStatus.WAITING || o.productionStatus === ProductionStatus.IN_PROGRESS).length,
+            pendingTransferCount: activeOrders.filter(o => o.productionStatus === ProductionStatus.PENDING_TRANSFER).length,
             unpaidCount: monthlyOrders.filter(o => o.paymentStatus !== PaymentStatus.PAID).length,
             recentLogs: [...db.auditLogs].slice(0, 7),
-            recentOrders: [...orders].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 5),
+            recentOrders: activeOrders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 5),
             onlineUsersCount: allUsers.filter(u => u.presence?.isOnline).length
         };
     }, [orders, allUsers, allTransactions]);
@@ -199,7 +213,7 @@ export const AdminDashboard = ({ activeTab, setActiveTab }: AdminDashboardProps)
             {viewingOrder && <InvoiceModal order={viewingOrder} onClose={() => setViewingOrder(null)} allowPrint allowPdfExport respectPrintSetting={false} />}
 
             {/* Global Confirmation Dialogs */}
-            {deleteOrderConfirm && canDeleteOrders && <OrderDeleteDialog order={deleteOrderConfirm} busy={isDeletingOrder} failed={deleteOrderError} onConfirm={handleDeleteOrder} onClose={() => setDeleteOrderConfirm(null)} />}
+            {deleteOrderConfirm && canDeleteOrders && <OrderDeleteDialog order={deleteOrderConfirm} balance={cancellationBalance} canRefundCash={canRefundCash} busy={isDeletingOrder} error={deleteOrderError} onConfirm={handleDeleteOrder} onClose={() => setDeleteOrderConfirm(null)} />}
             {(confirmStatus || settingsConfirm) && (
                 <div className="fixed inset-0 bg-[#0e3c63]/70 z-[1000] flex items-center justify-center p-4 backdrop-blur-md">
                     <div className={`bg-white rounded-[3rem] overflow-hidden w-full shadow-[0_30px_70px_rgba(0,0,0,0.4)] border border-white/20 ${settingsConfirm ? 'max-w-lg' : 'max-w-2xl'}`}>

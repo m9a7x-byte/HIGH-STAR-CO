@@ -298,7 +298,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({ myOrders, onViewOrder, o
                                     <p className="text-xs text-slate-600"><bdi>{formatDate(order.createdAt)}</bdi></p>
                                 </td>
                                 <td className="px-1 py-3 text-start">
-                                    <span className="block font-bold leading-snug text-slate-800">{ProductionStatusLabels[order.productionStatus]}</span>
+                                    {order.paymentStatus !== PaymentStatus.CANCELLED && <span className="block font-bold leading-snug text-slate-800">{ProductionStatusLabels[order.productionStatus]}</span>}
                                     <span className={`mt-1 block text-xs leading-snug ${order.paymentStatus === PaymentStatus.PAID ? 'text-emerald-700' : 'text-slate-600'}`}>{PaymentStatusLabels[order.paymentStatus]}</span>
                                     {Boolean(order.estimatedDays) && <span className="mt-1 block text-xs text-slate-600">{order.estimatedDays} {t('agent.days')}</span>}
                                 </td>
@@ -367,7 +367,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({ myOrders, onViewOrder, o
                                 <div className="w-px h-10 bg-gray-200"></div>
                                 <div className="flex flex-col items-center">
                                     <span className="text-[10px] text-gray-400 mb-1">{t('batch3.txt_fhpqia_7062')}</span>
-                                    <Badge color={o.productionStatus === ProductionStatus.COMPLETED ? 'blue' : 'gray'}>{ProductionStatusLabels[o.productionStatus]}</Badge>
+                                    {o.paymentStatus !== PaymentStatus.CANCELLED && <Badge color={o.productionStatus === ProductionStatus.COMPLETED ? 'blue' : 'gray'}>{ProductionStatusLabels[o.productionStatus]}</Badge>}
                                 </div>
                                 <div className="w-px h-10 bg-gray-200"></div>
                                 <div className="flex flex-col items-center min-w-[80px]">

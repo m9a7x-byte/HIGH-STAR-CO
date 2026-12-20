@@ -237,6 +237,7 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
         return searchDateFilteredOrders.filter((o: any) => {
             if (activeFilter.type === 'PAYMENT' && activeFilter.value) { if (o.paymentStatus !== activeFilter.value) return false; }
             if (activeFilter.type === 'PRODUCTION' && activeFilter.value) {
+                if (o.paymentStatus === PaymentStatus.CANCELLED) return false;
                 if (activeFilter.value === ProductionStatus.PENDING_TRANSFER) {
                     return o.productionStatus === ProductionStatus.PENDING_TRANSFER || o.productionStatus === ProductionStatus.PENDING_PAYMENT;
                 }
@@ -258,14 +259,15 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
 
     const stats = useMemo(() => {
         const sumAmount = (items: any[]) => items.reduce((acc, o) => acc + (Number(o.totalAmount) || 0), 0);
-        const pendingTransferOrders = searchDateFilteredOrders.filter((o: any) => o.productionStatus === ProductionStatus.PENDING_TRANSFER || o.productionStatus === ProductionStatus.PENDING_PAYMENT);
-        const waitingOrders = searchDateFilteredOrders.filter((o: any) => o.productionStatus === ProductionStatus.WAITING);
-        const inProgressOrders = searchDateFilteredOrders.filter((o: any) => o.productionStatus === ProductionStatus.IN_PROGRESS);
-        const completedOrders = searchDateFilteredOrders.filter((o: any) => o.productionStatus === ProductionStatus.COMPLETED);
+        const activeOrders = searchDateFilteredOrders.filter((o: Order) => o.paymentStatus !== PaymentStatus.CANCELLED);
+        const pendingTransferOrders = activeOrders.filter((o: Order) => o.productionStatus === ProductionStatus.PENDING_TRANSFER || o.productionStatus === ProductionStatus.PENDING_PAYMENT);
+        const waitingOrders = activeOrders.filter((o: Order) => o.productionStatus === ProductionStatus.WAITING);
+        const inProgressOrders = activeOrders.filter((o: Order) => o.productionStatus === ProductionStatus.IN_PROGRESS);
+        const completedOrders = activeOrders.filter((o: Order) => o.productionStatus === ProductionStatus.COMPLETED);
 
         return {
             total: searchDateFilteredOrders.length,
-            totalAmount: sumAmount(searchDateFilteredOrders),
+            totalAmount: sumAmount(activeOrders),
             debt: searchDateFilteredOrders.filter((o: any) => o.paymentStatus === PaymentStatus.PENDING).length,
             partial: searchDateFilteredOrders.filter((o: any) => o.paymentStatus === PaymentStatus.PARTIALLY_PAID).length,
             paid: searchDateFilteredOrders.filter((o: any) => o.paymentStatus === PaymentStatus.PAID).length,
@@ -829,6 +831,7 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
                             ) : currentOrders.map((o: any) => {
                                 const isLocked = o.productionStatus === ProductionStatus.COMPLETED;
                                 const isPaid = o.paymentStatus === PaymentStatus.PAID;
+                                const isCancelled = o.paymentStatus === PaymentStatus.CANCELLED;
                                 const priceAdjustmentTooltip = getOrderPriceAdjustmentTooltip(o);
                                 return (
                                     <tr key={o.id} className="hover:bg-blue-50/40 transition-all">
@@ -902,7 +905,7 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
                                             <div className="font-mono text-[10px] text-emerald-600 font-bold">الواصل ${((o.paidAmount || 0)).toLocaleString()}</div>
                                         </td>
                                         <td className="p-6"><span className="font-bold text-gray-700 text-sm">{formatDate(o.createdAt)}</span></td>
-                                        <td className="p-6"><Badge color={o.productionStatus === ProductionStatus.COMPLETED ? 'blue' : 'gray'}>{ProductionStatusLabels[o.productionStatus]}</Badge></td>
+                                        <td className="p-6"><Badge color={isCancelled ? 'red' : isLocked ? 'blue' : 'gray'}>{isCancelled ? PaymentStatusLabels[PaymentStatus.CANCELLED] : ProductionStatusLabels[o.productionStatus]}</Badge></td>
                                         <td className="p-6 text-center">
                                             <div className="flex justify-center gap-2">
                                                 <Tooltip content="معاينة الفاتورة">
@@ -910,21 +913,21 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
                                                         <Eye size={20} />
                                                     </button>
                                                 </Tooltip>
-                                                {userPermissions.includes('EDIT_ORDERS') && (o.paidAmount || 0) < (o.totalAmount || 0) && (
+                                                {!isCancelled && userPermissions.includes('EDIT_ORDERS') && (o.paidAmount || 0) < (o.totalAmount || 0) && (
                                                     <Tooltip content="دفع الفاتورة">
                                                         <button onClick={() => openPaymentModal(o)} className="w-10 h-10 flex items-center justify-center text-emerald-600 bg-emerald-50 border border-emerald-100 rounded-xl hover:bg-emerald-600 hover:text-white shadow-sm transition-all" aria-label="دفع الفاتورة">
                                                             <CreditCard size={20} />
                                                         </button>
                                                     </Tooltip>
                                                 )}
-                                                {(o.productionStatus === ProductionStatus.PENDING_TRANSFER || o.productionStatus === ProductionStatus.PENDING_PAYMENT) && userPermissions.includes('EDIT_PRODUCTION') && (
+                                                {!isCancelled && (o.productionStatus === ProductionStatus.PENDING_TRANSFER || o.productionStatus === ProductionStatus.PENDING_PAYMENT) && userPermissions.includes('EDIT_PRODUCTION') && (
                                                     <Tooltip content="ترحيل للإنتاج">
                                                         <button onClick={() => { if (validateOrderForProduction(o)) setProductionConfirmationOrder(o); }} className="w-10 h-10 flex items-center justify-center text-emerald-600 bg-emerald-50 border border-emerald-100 rounded-xl hover:bg-emerald-600 hover:text-white shadow-sm transition-all animate-pulse" aria-label="ترحيل للإنتاج">
                                                             <PlayCircle size={20} />
                                                         </button>
                                                     </Tooltip>
                                                 )}
-                                                {userPermissions.includes('EDIT_ORDERS') && canToggleAgentEdit(o) && (
+                                                {!isCancelled && userPermissions.includes('EDIT_ORDERS') && canToggleAgentEdit(o) && (
                                                     <Tooltip content={o.agentEditUnlocked ? 'قفل تعديل الوكيل' : 'فتح تعديل الوكيل'}>
                                                         <button
                                                             onClick={() => handleToggleAgentEdit(o)}
@@ -935,7 +938,7 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
                                                         </button>
                                                     </Tooltip>
                                                 )}
-                                                {userPermissions.includes('EDIT_ORDERS') && (!isLocked || unlockedOrders.has(o.id)) && (() => {
+                                                {!isCancelled && userPermissions.includes('EDIT_ORDERS') && (!isLocked || unlockedOrders.has(o.id)) && (() => {
                                                     const isUnlocked = unlockedOrders.has(o.id);
                                                     const isDisabled = isLocked && isPaid && !isUnlocked;
                                                     return (

@@ -1122,7 +1122,8 @@ class SupabaseService {
   }
 
   private isOrderBeforeProduction(order: Order) {
-    return order.productionStatus === ProductionStatus.PENDING_TRANSFER || order.productionStatus === ProductionStatus.PENDING_PAYMENT;
+    return order.paymentStatus !== PaymentStatus.CANCELLED &&
+      (order.productionStatus === ProductionStatus.PENDING_TRANSFER || order.productionStatus === ProductionStatus.PENDING_PAYMENT);
   }
 
   async setOrderAgentEditUnlocked(userId: any, orderId: any, unlocked: boolean) {
@@ -1307,6 +1308,22 @@ class SupabaseService {
     this.orders = this.orders.filter(order => String(order.id) !== String(orderId));
     this.logActivity(userId, 'حذف طلب', 'ORDERS', 'حذف الطلب غير المرحّل #' + orderId);
     this.notify();
+  }
+
+  async cancelPaidOrder(order: Pick<Order, 'id' | 'paidAmount'>, mode: 'credit' | 'cash', balance: number | null) {
+    const { error } = await supabase.rpc('cancel_paid_order', {
+      p_order_id: order.id,
+      p_mode: mode,
+      p_expected_paid: order.paidAmount,
+      p_expected_balance: mode === 'cash' ? balance : null
+    });
+    if (error) throw error;
+    this.orders = this.orders.map(current => String(current.id) === String(order.id)
+      ? { ...current, paymentStatus: PaymentStatus.CANCELLED, agentEditUnlocked: false, seenByAdmin: true }
+      : current);
+    this.notify();
+    const refreshed = await Promise.allSettled([this.fetchOrders(), this.fetchUsers(), this.fetchWalletTransactions()]);
+    refreshed.forEach(result => { if (result.status === 'rejected') console.error('Refresh after order cancellation failed:', result.reason); });
   }
 
   markOrderAsSeen(orderId: any) {
