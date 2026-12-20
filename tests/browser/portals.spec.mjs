@@ -268,7 +268,8 @@ test('agent order status, invoice payment and movement correction windows open f
   await page.goto('/tests/browser/index.html?view=admin&tab=agents');
   await page.getByText('وكيل اختبار', { exact: true }).first().click();
   await page.getByRole('button', { name: /^الطلبات/ }).click();
-  await expect(page.getByTitle('حذف الطلب', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('row').filter({ hasText: '#34' }).getByRole('button', { name: 'حذف الطلب', exact: true })).toBeVisible();
+  await expect(page.getByRole('row').filter({ hasText: '#37' }).getByRole('button', { name: 'حذف الطلب', exact: true })).toHaveCount(0);
   await page.getByTitle('تغيير حالة الطلب', { exact: true }).first().click();
   await expect(page.getByRole('dialog', { name: 'تغيير حالة الطلب' })).toBeVisible();
   await expect(page.getByLabel('الحالة الجديدة').locator('option')).toHaveCount(5);

@@ -174,7 +174,7 @@ function updateAgentAmount(event: React.ChangeEvent<HTMLInputElement>, decimalCo
     setAmount(raw);
 }
 
-export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, canChangeOrderStatus = false, canEditOrders = false, isSuperAdmin, onSelectAgent, onViewOrder }: any) => {
+export const AgentsTab = ({ agents, orders, renderDeleteOrder, selectedAgent, agentTransactions, canEdit, canChangeOrderStatus = false, canEditOrders = false, isSuperAdmin, onSelectAgent, onViewOrder }: any) => {
     const { t, i18n } = useTranslation();
     const decimalComma = i18n?.resolvedLanguage === 'tr' || new Intl.NumberFormat().format(1.1).includes(',');
 
@@ -624,7 +624,7 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
 
     const selectedAgentOrders = useMemo(() => {
         if (!displayAgent) return [];
-        return db.orders
+        return (orders as Order[])
             .filter(o => String(o.agentId) === String(displayAgent.id))
             .filter(o => {
                 const term = agentOrderSearch.trim().toLowerCase();
@@ -635,11 +635,12 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
                 );
             })
             .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    }, [displayAgent, agentOrderSearch, agents, agentTransactions, db.orders]);
+    }, [displayAgent, agentOrderSearch, orders]);
 
+    const currentAgentOrderPage = Math.min(agentOrderPage, Math.max(0, Math.ceil(selectedAgentOrders.length / agentOrderRowsPerPage) - 1));
     const currentAgentOrders = useMemo(() => {
-        return selectedAgentOrders.slice(agentOrderPage * agentOrderRowsPerPage, (agentOrderPage + 1) * agentOrderRowsPerPage);
-    }, [selectedAgentOrders, agentOrderPage, agentOrderRowsPerPage]);
+        return selectedAgentOrders.slice(currentAgentOrderPage * agentOrderRowsPerPage, (currentAgentOrderPage + 1) * agentOrderRowsPerPage);
+    }, [selectedAgentOrders, currentAgentOrderPage, agentOrderRowsPerPage]);
 
     const agentFinancialSummary = useMemo(() => {
         return summarizeAgentLedger(agentTransactions || [], Number(displayAgent?.agentDetails?.currentBalance || 0));
@@ -1407,6 +1408,7 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
                                                                 {canEdit && remaining > 0 && <button onClick={() => setAgentOrderPaymentModal({ order, amount: '', editingPaymentId: null, editAmount: '' })} className="p-2 rounded-lg text-emerald-600 hover:bg-emerald-50 transition-all" title="إضافة دفعة"><CreditCard size={16} /></button>}
                                                                 {canEditOrders && order.productionStatus !== ProductionStatus.COMPLETED && <button onClick={() => openAgentOrderEditModal(order)} className="p-2 rounded-lg text-blue-500 hover:bg-blue-50 transition-all" title="تعديل الطلب"><Edit3 size={16} /></button>}
                                                                 {canChangeOrderStatus && <button type="button" onClick={() => setOrderStatusModal({ order, nextStatus: order.productionStatus })} className="p-2 rounded-lg text-amber-700 hover:bg-amber-100 transition-all" title="تغيير حالة الطلب" aria-label="تغيير حالة الطلب"><RotateCcw size={17} /></button>}
+                                                                {renderDeleteOrder(order)}
                                                             </div>
                                                         </td>
                                                     </tr>
@@ -1417,7 +1419,7 @@ export const AgentsTab = ({ agents, selectedAgent, agentTransactions, canEdit, c
                                 </div>
                                 <div className="mt-4">
                                     <PaginationControl
-                                        page={agentOrderPage}
+                                        page={currentAgentOrderPage}
                                         rowsPerPage={agentOrderRowsPerPage}
                                         setPage={setAgentOrderPage}
                                         setRowsPerPage={setAgentOrderRowsPerPage}

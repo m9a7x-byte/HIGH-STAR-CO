@@ -1291,13 +1291,17 @@ class SupabaseService {
     this.notify();
   }
 
-  async deleteOrder(userId: User['id'], orderId: Order['id'], _refund: boolean) {
+  async deleteOrder(userId: User['id'], orderId: Order['id']) {
     const order = this.orders.find(order => String(order.id) === String(orderId));
     if (!order) throw new Error('الطلب غير موجود');
     if (!this.isOrderBeforeProduction(order) || order.paidAmount > 0 || order.paymentHistory?.length) {
       throw new Error('لا يمكن حذف طلب مرحّل للإنتاج أو مرتبط بحركة مالية. استخدم تغيير حالة الطلب.');
     }
-    const { data, error } = await supabase.from('orders').delete().eq('id', orderId).select('id').maybeSingle();
+    const { data, error } = await supabase.from('orders').delete()
+      .eq('id', orderId)
+      .eq('production_status', order.productionStatus)
+      .or('paid_amount.eq.0,paid_amount.is.null')
+      .select('id').maybeSingle();
     if (error) throw error;
     if (!data) throw new Error('تعذر حذف الطلب');
     this.orders = this.orders.filter(order => String(order.id) !== String(orderId));

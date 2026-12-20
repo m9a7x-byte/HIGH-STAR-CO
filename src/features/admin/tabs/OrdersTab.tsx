@@ -141,7 +141,7 @@ const ManualQuantityField = ({ label, icon: Icon, value, onChange, whole = false
     </label>
 );
 
-export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, onNavigateToAgent, userPermissions, onUpdateStatus, products, agents }: any) => {
+export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRange, onNavigateToAgent, userPermissions, onUpdateStatus, products, agents }: any) => {
     const { t } = useTranslation();
     const { user: currentUser } = useAuth();
     const toast = useToast();
@@ -175,7 +175,6 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
     // Production Confirmation State
     const [productionConfirmationOrder, setProductionConfirmationOrder] = useState<Order | null>(null);
     const [showPricingErrorModal, setShowPricingErrorModal] = useState(false);
-    const [deleteAttemptOrder, setDeleteAttemptOrder] = useState<Order | null>(null);
 
     // Unlocked Orders (temporary UI-only unlock, production status stays COMPLETED)
     const [unlockedOrders, setUnlockedOrders] = useState<Set<number>>(new Set());
@@ -254,7 +253,8 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
         });
     };
 
-    const currentOrders = filteredOrders.slice(ordersPage * ordersRowsPerPage, (ordersPage + 1) * ordersRowsPerPage);
+    const currentOrdersPage = Math.min(ordersPage, Math.max(0, Math.ceil(filteredOrders.length / ordersRowsPerPage) - 1));
+    const currentOrders = filteredOrders.slice(currentOrdersPage * ordersRowsPerPage, (currentOrdersPage + 1) * ordersRowsPerPage);
 
     const stats = useMemo(() => {
         const sumAmount = (items: any[]) => items.reduce((acc, o) => acc + (Number(o.totalAmount) || 0), 0);
@@ -328,17 +328,6 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
         } catch (err: any) {
             toast.error(err.message || 'تعذر تحديث صلاحية تعديل الوكيل');
         }
-    };
-
-    const handleClickDelete = (order: Order) => {
-        if (
-            order.productionStatus === ProductionStatus.WAITING ||
-            order.productionStatus === ProductionStatus.IN_PROGRESS
-        ) {
-            setDeleteAttemptOrder(order);
-            return;
-        }
-        onDeleteOrder(order);
     };
 
     const closeOrderEditor = () => {
@@ -957,13 +946,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                                                     </Tooltip>
                                                     );
                                                 })()}
-                                                {userPermissions.includes('DELETE_ORDERS') && [ProductionStatus.PENDING_PAYMENT, ProductionStatus.PENDING_TRANSFER].includes(o.productionStatus) && !o.paidAmount && !o.paymentHistory?.length && (
-                                                    <Tooltip content="حذف الطلب">
-                                                        <button onClick={() => handleClickDelete(o)} className="w-10 h-10 flex items-center justify-center text-red-500 bg-white border border-gray-100 rounded-xl hover:bg-red-50 shadow-sm transition-all" aria-label="حذف الطلب">
-                                                            <Trash2 size={20} />
-                                                        </button>
-                                                    </Tooltip>
-                                                )}
+                                                {renderDeleteOrder(o)}
                                             </div>
                                         </td>
                                     </tr>
@@ -972,7 +955,7 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
                         </tbody>
                     </table>
                 </div>
-                <PaginationControl page={ordersPage} rowsPerPage={ordersRowsPerPage} setPage={setOrdersPage} setRowsPerPage={setOrdersRowsPerPage} totalItems={filteredOrders.length} />
+                <PaginationControl page={currentOrdersPage} rowsPerPage={ordersRowsPerPage} setPage={setOrdersPage} setRowsPerPage={setOrdersRowsPerPage} totalItems={filteredOrders.length} />
             </div>
 
             {/* --- PRICING ERROR MODAL --- */}
@@ -995,25 +978,6 @@ export const OrdersTab = ({ orders, onViewOrder, onDeleteOrder, isDateInRange, o
             )}
 
             {/* --- DELETE ERROR MODAL --- */}
-            {deleteAttemptOrder && (
-                <div className="fixed inset-0 bg-red-900/20 backdrop-blur-sm z-[1000] flex items-center justify-center p-4">
-                    <div className="bg-white rounded-[2rem] w-full max-w-md shadow-2xl border-2 border-red-100 p-6 text-center animate-scale-in">
-                        <div className="w-20 h-20 bg-red-50 text-red-500 rounded-3xl flex items-center justify-center mx-auto mb-6 shadow-sm">
-                            <LockKeyhole size={40} />
-                        </div>
-                        <h3 className="text-xl font-black text-gray-800 mb-2">لا يمكن حذف الطلب</h3>
-                        <p className="text-gray-500 font-bold leading-relaxed mb-8">
-                            هذا الطلب موجود حالياً في خط الإنتاج. <br />
-                            حالة الطلب: <span className="text-[#0e3c63] font-black">{ProductionStatusLabels[deleteAttemptOrder.productionStatus]}</span>
-                            <br />
-                            لحماية السجلات، يرجى إخراج الطلب من قائمة الإنتاج أولاً إذا كنت تريد حذفه.
-                        </p>
-                        <Button onClick={() => setDeleteAttemptOrder(null)} className="w-full h-14 bg-gray-800 hover:bg-gray-900 text-white rounded-2xl font-black text-lg shadow-lg">
-                            حسناً
-                        </Button>
-                    </div>
-                </div>
-            )}
 
             {/* --- EDIT ORDER MODAL --- */}
             {editingOrder && (

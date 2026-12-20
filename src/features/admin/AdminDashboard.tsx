@@ -2,9 +2,9 @@ import { ledgerFinancialTotals, isRecognizedOrder } from '../../lib/agentMovemen
 import { getProductUnit } from '../../lib/productFamilies';
 import { useTranslation } from 'react-i18next';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
-    AlertTriangle, Package, Check, PlayCircle, Activity, ShieldCheck, User, Undo2, LogOut, MapPin, X, Trash2, RefreshCcw, XCircle, CheckCircle2, ShieldAlert, Wallet, Info, AlertOctagon, ListOrdered, ShoppingCart, DollarSign, Box, Settings, Bell, Printer, Eye, Power,
+    AlertTriangle, Package, Check, PlayCircle, Activity, ShieldCheck, User, Undo2, LogOut, MapPin, X, XCircle, CheckCircle2, ShieldAlert, Wallet, Info, ListOrdered, ShoppingCart, DollarSign, Box, Settings, Bell, Printer, Eye, Power,
     AlertCircle
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -14,6 +14,7 @@ import { isVisibleStaffAccount } from '../../lib/staffAccounts';
 import { UserRole, ProductionStatus, PaymentStatus, Order, User as UserType } from '../../types';
 import { Button, Badge } from '../../components/ui';
 import { InvoiceModal } from '../../components/shared/InvoiceModal';
+import { OrderDeleteButton, OrderDeleteDialog } from './components/OrderDeleteAction';
 import carbonFibre from '../../assets/patterns/carbon-fibre.png';
 
 // Tabs
@@ -62,6 +63,9 @@ export const AdminDashboard = ({ activeTab, setActiveTab }: AdminDashboardProps)
     const [selectedEmployee, setSelectedEmployee] = useState<UserType | null>(null);
     const [confirmStatus, setConfirmStatus] = useState<{ id: number, type: 'payment' | 'production', val: string } | null>(null);
     const [deleteOrderConfirm, setDeleteOrderConfirm] = useState<Order | null>(null);
+    const [isDeletingOrder, setIsDeletingOrder] = useState(false);
+    const [deleteOrderError, setDeleteOrderError] = useState(false);
+    const deletingOrder = useRef(false);
     const [settingsConfirm, setSettingsConfirm] = useState<{ key: string, val: any, title: string, message: string, icon: any, color: string } | null>(null);
 
     useEffect(() => {
@@ -117,7 +121,11 @@ export const AdminDashboard = ({ activeTab, setActiveTab }: AdminDashboardProps)
         }
     });
 
-    const hasPermission = (p: any) => (employees.find(e => e.id === user?.id) || user)?.permissions?.includes(p) || false;
+    const staffUser = employees.find(e => e.id === user?.id) || user;
+    const userPermissions = staffUser?.permissions || [];
+    const hasPermission = (permission: (typeof userPermissions)[number]) => userPermissions.includes(permission);
+    const canDeleteOrders = !!staffUser && !staffUser.deleted_at && staffUser.status !== 'suspended'
+        && [UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.SUPERVISOR].includes(staffUser.role) && hasPermission('DELETE_ORDERS');
 
     const handleUpdateStatus = async () => {
         if (confirmStatus && hasPermission('EDIT_PRODUCTION')) {
@@ -128,13 +136,26 @@ export const AdminDashboard = ({ activeTab, setActiveTab }: AdminDashboardProps)
         }
     };
 
-    const handleDeleteOrder = async (refund: boolean) => {
-        if (deleteOrderConfirm && hasPermission('DELETE_ORDERS')) {
-            try {
-                await db.deleteOrder(user!.id, deleteOrderConfirm.id, refund);
-                toast.success('تم حذف الطلب غير المرحّل');
-                setDeleteOrderConfirm(null);
-            } catch (err: any) { toast.error(err.message || 'تعذر حذف الطلب'); }
+    const renderDeleteOrder = (order: Order) => {
+        if (!canDeleteOrders || order.productionStatus === ProductionStatus.COMPLETED) return null;
+        return <OrderDeleteButton onClick={() => { setDeleteOrderError(false); setDeleteOrderConfirm(order); }} />;
+    };
+
+    const handleDeleteOrder = async () => {
+        if (!deleteOrderConfirm || !staffUser || !canDeleteOrders || deletingOrder.current) return;
+        deletingOrder.current = true;
+        setIsDeletingOrder(true);
+        setDeleteOrderError(false);
+        try {
+            await db.deleteOrder(staffUser.id, deleteOrderConfirm.id);
+            toast.success(t('orders.delete_order_success'));
+            setDeleteOrderConfirm(null);
+        } catch (err) {
+            console.error('Delete order failed:', err);
+            setDeleteOrderError(true);
+        } finally {
+            deletingOrder.current = false;
+            setIsDeletingOrder(false);
         }
     };
 
@@ -178,50 +199,11 @@ export const AdminDashboard = ({ activeTab, setActiveTab }: AdminDashboardProps)
             {viewingOrder && <InvoiceModal order={viewingOrder} onClose={() => setViewingOrder(null)} allowPrint allowPdfExport respectPrintSetting={false} />}
 
             {/* Global Confirmation Dialogs */}
-            {(confirmStatus || settingsConfirm || deleteOrderConfirm) && (
+            {deleteOrderConfirm && canDeleteOrders && <OrderDeleteDialog order={deleteOrderConfirm} busy={isDeletingOrder} failed={deleteOrderError} onConfirm={handleDeleteOrder} onClose={() => setDeleteOrderConfirm(null)} />}
+            {(confirmStatus || settingsConfirm) && (
                 <div className="fixed inset-0 bg-[#0e3c63]/70 z-[1000] flex items-center justify-center p-4 backdrop-blur-md">
-                    <div className={`bg-white rounded-[3rem] overflow-hidden w-full shadow-[0_30px_70px_rgba(0,0,0,0.4)] border border-white/20 ${deleteOrderConfirm || settingsConfirm ? 'max-w-lg' : 'max-w-2xl'}`}>
-
-                        {/* --- 1. ORDER DELETE SAFETY GUARD --- */}
-                        {deleteOrderConfirm ? (
-                            <div className="flex flex-col">
-                                <div className="bg-gradient-to-br from-red-600 to-red-800 p-10 text-white text-center relative overflow-hidden">
-                                    <div className="absolute top-0 left-0 w-full h-full opacity-20" style={{ backgroundImage: `url(${carbonFibre})` }}></div>
-                                    <div className="relative z-10">
-                                        <div className="w-20 h-20 bg-white/20 rounded-3xl flex items-center justify-center mx-auto mb-6 shadow-xl backdrop-blur-md border border-white/20">
-                                            <AlertOctagon size={42} className="text-white animate-pulse" />
-                                        </div>
-                                        <h3 className="text-2xl font-black mb-2">{t('batch4.k151')}</h3>
-                                        <p className="text-red-100 text-sm font-bold opacity-80">{t('batch4.k152')}</p>
-                                    </div>
-                                </div>
-                                <div className="p-8 space-y-8">
-                                    <div className="bg-gray-50 rounded-3xl p-6 border border-gray-100 space-y-4">
-                                        <div className="flex justify-between items-center border-b border-gray-200 pb-3">
-                                            <span className="text-xs font-black text-gray-400 uppercase tracking-widest">{t('batch4.k153')}</span>
-                                            <span className="font-mono font-black text-[#0e3c63] text-xl">#{deleteOrderConfirm.id}</span>
-                                        </div>
-                                        <div className="flex justify-between items-center border-b border-gray-200 pb-3">
-                                            <span className="text-xs font-black text-gray-400 uppercase tracking-widest">{t('batch4.k154')}</span>
-                                            <span className="font-black text-gray-800">{deleteOrderConfirm.agentName}</span>
-                                        </div>
-                                        <div className="flex justify-between items-center">
-                                            <span className="text-xs font-black text-gray-400 uppercase tracking-widest">{t('batch4.k155')}</span>
-                                            <span className="font-mono font-black text-emerald-600 text-lg">${(deleteOrderConfirm.totalAmount || 0).toLocaleString()}</span>
-                                        </div>
-                                    </div>
-                                    <div className="space-y-3">
-                                        <Button onClick={() => handleDeleteOrder(false)} className="w-full h-16 bg-red-600 hover:bg-red-700 text-white rounded-2xl font-black text-sm flex items-center justify-center gap-3 shadow-lg border-b-4 border-red-800">
-                                            <XCircle size={20} /> حذف الطلب غير المرحّل
-                                        </Button>
-                                        <button onClick={() => setDeleteOrderConfirm(null)} className="w-full h-14 bg-gray-50 text-gray-500 hover:bg-gray-100 rounded-2xl font-black text-sm transition-all border border-gray-200 mt-2">{t('batch4.k156')}</button>
-                                    </div>
-                                </div>
-                            </div>
-                        )
-
-                            /* --- 2. SETTINGS CONFIRMATION (RE-STYLED) --- */
-                            : settingsConfirm ? (
+                    <div className={`bg-white rounded-[3rem] overflow-hidden w-full shadow-[0_30px_70px_rgba(0,0,0,0.4)] border border-white/20 ${settingsConfirm ? 'max-w-lg' : 'max-w-2xl'}`}>
+                        {settingsConfirm ? (
                                 <div className="flex flex-col">
                                     <div className={`p-10 text-white text-center relative overflow-hidden bg-gradient-to-br ${settingsConfirm.color}`}>
                                         <div className="absolute top-0 left-0 w-full h-full opacity-20" style={{ backgroundImage: `url(${carbonFibre})` }}></div>
@@ -370,13 +352,13 @@ export const AdminDashboard = ({ activeTab, setActiveTab }: AdminDashboardProps)
             {/* Render Main Tabs */}
             {activeTab === 'overview' && <OverviewTab stats={stats} currentTime={currentTime} settings={settings} setActiveTab={setActiveTab} onNavigateToAgent={(id: any) => { setSelectedAgent(agents.find(a => a.id === id) || null); setActiveTab('agents'); }} onNavigateToSpecificOrder={(id: any) => setActiveTab('orders')} />}
             {activeTab === 'production' && <ProductionTab productionQueue={productionQueue} canEdit={hasPermission('EDIT_PRODUCTION')} onUpdateStatus={(data: any) => setConfirmStatus(data)} onViewOrder={setViewingOrder} onNavigateToAgent={(id: any) => { setSelectedAgent(agents.find(a => a.id === id) || null); setActiveTab('agents'); }} />}
-            {activeTab === 'orders' && <OrdersTab orders={orders} userPermissions={(employees.find(e => e.id === user?.id) || user)?.permissions || []} onViewOrder={(o: Order) => { db.markOrderAsSeen(o.id); setViewingOrder(o); }} onDeleteOrder={(o: Order) => setDeleteOrderConfirm(o)} onUpdateStatus={(data: any) => setConfirmStatus(data)} isDateInRange={isDateInRange} onNavigateToAgent={(id: any) => { setSelectedAgent(agents.find(a => a.id === id) || null); setActiveTab('agents'); }} products={products} agents={agents} />}
+            {activeTab === 'orders' && <OrdersTab orders={orders} userPermissions={userPermissions} onViewOrder={(o: Order) => { db.markOrderAsSeen(o.id); setViewingOrder(o); }} renderDeleteOrder={renderDeleteOrder} onUpdateStatus={(data: any) => setConfirmStatus(data)} isDateInRange={isDateInRange} onNavigateToAgent={(id: any) => { setSelectedAgent(agents.find(a => a.id === id) || null); setActiveTab('agents'); }} products={products} agents={agents} />}
             {activeTab === 'invoice_merge' && hasPermission('VIEW_ORDERS') && <InvoiceMergeTab orders={orders} products={products} onViewOrder={(o: Order) => { db.markOrderAsSeen(o.id); setViewingOrder(o); }} />}
             {activeTab === 'sales' && hasPermission('VIEW_SALES') && <SalesTab salesStats={{ totalSales: stats.totalRevenue, totalReceived: stats.paidRevenue }} transactions={allTransactions} agents={agents} isDateInRange={isDateInRange} onNavigateToAgent={(id: any) => { setSelectedAgent(agents.find(a => a.id === id) || null); setActiveTab('agents'); }} onViewOrder={setViewingOrder} />}
             {activeTab === 'reports' && hasPermission('VIEW_REPORTS') && <ReportsTab orders={orders} products={products} agents={agents} isDateInRange={isDateInRange} onNavigateToOrders={() => setActiveTab('orders')} onNavigateToAgent={(id: any) => { setSelectedAgent(agents.find(a => a.id === id) || null); setActiveTab('agents'); }} onViewOrder={setViewingOrder} />}
             {activeTab === 'profit_calculator' && <ProfitCalculatorTab orders={orders} isDateInRange={isDateInRange} />}
             {activeTab === 'catalog' && hasPermission('VIEW_CATALOG') && <CatalogTab categories={categories} products={products} orders={orders} canEdit={hasPermission('EDIT_CATALOG')} onViewOrder={setViewingOrder} onDeleteProduct={(id: number) => db.deleteProduct(user!.id, id)} />}
-            {activeTab === 'agents' && hasPermission('VIEW_AGENTS') && <AgentsTab agents={agents} selectedAgent={selectedAgent} agentTransactions={allTransactions.filter(t => String(t.agentId) === String(selectedAgent?.id))} canEdit={hasPermission('EDIT_AGENTS')} canChangeOrderStatus={hasPermission('EDIT_PRODUCTION')} canEditOrders={hasPermission('EDIT_ORDERS')} isSuperAdmin={user?.role === UserRole.SUPER_ADMIN} onSelectAgent={setSelectedAgent} onViewOrder={setViewingOrder} />}
+            {activeTab === 'agents' && hasPermission('VIEW_AGENTS') && <AgentsTab agents={agents} orders={orders} renderDeleteOrder={renderDeleteOrder} selectedAgent={selectedAgent} agentTransactions={allTransactions.filter(t => String(t.agentId) === String(selectedAgent?.id))} canEdit={hasPermission('EDIT_AGENTS')} canChangeOrderStatus={hasPermission('EDIT_PRODUCTION')} canEditOrders={hasPermission('EDIT_ORDERS')} isSuperAdmin={user?.role === UserRole.SUPER_ADMIN} onSelectAgent={setSelectedAgent} onViewOrder={setViewingOrder} />}
             {activeTab === 'staff' && hasPermission('MANAGE_STAFF') && <StaffTab employees={employees} selectedEmployee={selectedEmployee} onSelectEmployee={setSelectedEmployee} isSuperAdmin={user?.role === UserRole.SUPER_ADMIN} onNavigateOrder={(id: any) => setActiveTab('orders')} />}
             {activeTab === 'activity_log' && hasPermission('VIEW_LOGS') && <ActivityLogTab employees={employees} agents={agents} onNavigateUser={(u: any) => { if (u.role === UserRole.AGENT) { setSelectedAgent(u); setActiveTab('agents'); } else { setSelectedEmployee(u); setActiveTab('staff'); } }} onNavigateOrder={(id: any) => setActiveTab('orders')} />}
             {activeTab === 'settings' && hasPermission('VIEW_SETTINGS') && <SettingsTab settings={settings} onUpdateSettings={(key: any, val: any, title: any, msg: any, icon: any, color: any) => { if (msg) setSettingsConfirm({ key, val, title, message: msg, icon, color }); else void persistSettings({ ...settings, [key]: val }); }} />}

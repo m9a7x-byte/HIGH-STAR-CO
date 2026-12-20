@@ -43,7 +43,7 @@ function harness({ canEdit = true, fail = false, orders = [], canChangeOrderStat
   const exports = {};
   new Function('require', 'exports', outputText)(name => dependencies[name] || fallback, exports);
   const props = {
-    agents: [agent], selectedAgent: agent, canEdit, canChangeOrderStatus, canEditOrders: canEdit, isSuperAdmin: false, onSelectAgent: () => {}, onViewOrder: () => {},
+    agents: [agent], orders: db.orders, renderDeleteOrder: () => null, selectedAgent: agent, canEdit, canChangeOrderStatus, canEditOrders: canEdit, isSuperAdmin: false, onSelectAgent: () => {}, onViewOrder: () => {},
     agentTransactions: [
       { id: 101, agentId: 'agent', amount: 150, type: 'DEPOSIT', description: 'تسديد موحد $150 - توزعت على 2 فاتورة: #1 ($100)، #2 ($50)', createdAt: '2026-11-23T10:00:00Z' },
       { id: 102, agentId: 'agent', amount: 50, type: 'DEPOSIT', description: 'إيداع سابق', createdAt: '2026-11-23T11:00:00Z' },

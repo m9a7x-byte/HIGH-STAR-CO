@@ -30,7 +30,7 @@ test('service sends the status and total originally shown by the confirmation di
   assert.equal(calls[0].args.p_expected_total,1);assert.equal(calls[0].args.p_expected_status,'IN_PROGRESS');
 });
 test('service refuses to delete completed or paid orders without removing cached records',async()=>{
-  const {db}=service();await assert.rejects(db.deleteOrder('admin',34,false),/لا يمكن حذف/);assert.equal(db.orders.length,1);
+  const {db}=service();await assert.rejects(db.deleteOrder('admin',34),/لا يمكن حذف/);assert.equal(db.orders.length,1);
   db.orders[0].productionStatus='PENDING_TRANSFER';db.orders[0].paidAmount=1;
-  await assert.rejects(db.deleteOrder('admin',34,false),/لا يمكن حذف/);assert.equal(db.orders.length,1);
+  await assert.rejects(db.deleteOrder('admin',34),/لا يمكن حذف/);assert.equal(db.orders.length,1);
 });
