@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 
-const migration = readFileSync(new URL('../supabase/migrations/20261220114352_cancel_paid_order.sql', import.meta.url), 'utf8');
+const migration = readFileSync(new URL('../supabase/migrations/20261220120034_cancel_paid_order.sql', import.meta.url), 'utf8');
 const productionStatusMigration = readFileSync(new URL('../supabase/migrations/20261124125814_safe_order_status_transitions.sql', import.meta.url), 'utf8');
 const cashier = '00000000-0000-0000-0000-000000000001';
 const editor = '00000000-0000-0000-0000-000000000002';
