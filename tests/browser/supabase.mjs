@@ -10,7 +10,7 @@ export const supabase = {
     if (table !== 'products') return chain();
     return {
       select(columns) {
-        if (columns !== 'id,prices,sale_mode,meters_per_carton,category') return chain();
+        if (columns !== 'id,prices,sale_mode,meters_per_carton,category,carton_pack_needs_review') return chain();
         return { in(column, ids) {
           if (column !== 'id') return chain();
           return { async abortSignal() {
@@ -18,7 +18,7 @@ export const supabase = {
             const products = window.__catalogPriceRows ?? window.__fixtureDb.products;
             return { data: products.filter(product => ids.includes(product.id)).map(product => ({
               id: product.id, prices: product.prices, category: product.category,
-              sale_mode: product.saleMode, meters_per_carton: product.metersPerCarton
+              sale_mode: product.saleMode, meters_per_carton: product.metersPerCarton, carton_pack_needs_review: !!product.cartonPackNeedsReview
             })), error: null };
           } };
         } };

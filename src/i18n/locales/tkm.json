@@ -3863,6 +3863,8 @@
                     "all":  "All"
                 },
     "products_tab":  {
+                         "carton_pack_review": "Bir kartondaky metr sany tassyklanýança diňe metr bilen satylýar",
+                         "confirm_carton_pack": "Gaplama möçberini tassykla we karton satuwyny aç",
                          "search_products":  "Haryt kody boýunça gözle...",
                          "category_none":  "Kategoriýa saýla (Hiç)",
                          "foam_products_badge":  "Köpük önümleri",

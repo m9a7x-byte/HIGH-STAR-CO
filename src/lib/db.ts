@@ -6,7 +6,7 @@ import { supabase } from './supabase';
 import { normalizeSpecialRequestDetails } from './specialRequests';
 import type { SpecialRequestDetails } from '../types';
 import { RealtimeChannel } from '@supabase/supabase-js';
-import { getAdjustedProductPrices } from './pricing';
+import { getAdjustedProductPrices, needsCartonPackReview } from './pricing';
 import { calculateLineTotal, calculateOrderTotals } from './orderMoney';
 import { snapshotProductUnits, validateProductQuantities, isPieceProduct, getProductFamily, normalizePaintColor } from './productFamilies';
 import { legacyFactoryMaterials } from './factoryMaterials';
@@ -19,7 +19,16 @@ type Listener = () => void;
 export type OrderCatalogProduct = Pick<Product, 'id' | 'prices' | 'category'> & {
   sale_mode: Product['saleMode'];
   meters_per_carton: number | null;
+  carton_pack_needs_review: boolean;
 };
+
+export const toOrderPricingProduct = (row: OrderCatalogProduct) => ({
+  prices: row.prices,
+  category: row.category,
+  saleMode: row.sale_mode ?? 'CARTON',
+  metersPerCarton: Number(row.meters_per_carton ?? 0),
+  cartonPackNeedsReview: row.carton_pack_needs_review === true
+});
 
 
 const APP_MODE = (import.meta.env.VITE_APP_MODE || 'all') as 'admin' | 'agent' | 'all';
@@ -508,6 +517,7 @@ class SupabaseService {
         technicalSheetUrl: p.technical_sheet_url,
         isActive: p.is_active,
         metersPerCarton: p.meters_per_carton,
+        cartonPackNeedsReview: p.carton_pack_needs_review === true,
         saleMode: p.sale_mode ?? 'CARTON',
         volumePerCarton: p.volume_per_carton
       }));
@@ -517,7 +527,7 @@ class SupabaseService {
 
   async loadOrderCatalogPrices(productIds: Product['id'][]): Promise<OrderCatalogProduct[]> {
     if (!productIds.length) return [];
-    const { data, error } = await supabase.from('products').select('id,prices,sale_mode,meters_per_carton,category')
+    const { data, error } = await supabase.from('products').select('id,prices,sale_mode,meters_per_carton,category,carton_pack_needs_review')
       .in('id', productIds).abortSignal(AbortSignal.timeout(10000));
     if (error || !data) throw new Error('تعذّر التحقق من أسعار الكتالوج. حاول الحفظ مرة ثانية.');
     return data;
@@ -887,7 +897,7 @@ class SupabaseService {
   }
 
   async createOrder(userId: string | number, items: { productId: string | number, qMeters: number, qCartons: number, paintColor?: string, isSpecial?: boolean, specialNote?: string, specialRequestDetails?: SpecialRequestDetails }[], paidAmount: number, isManual: boolean = false, manualBy?: string, operatorId?: string | number,
-    manualPricing?: { items: { unitPriceCarton: number; unitPriceMeter: number; priceAdjustmentNote?: string }[]; discountValue: number; discountType: 'FIXED' | 'PERCENT'; catalogSnapshot?: Record<string, OrderCatalogProduct> }) {
+    manualPricing?: { items: Pick<OrderItem, 'unitPriceCarton' | 'unitPriceMeter' | 'priceAdjustmentNote' | 'catalogPricingSource'>[]; discountValue: number; discountType: 'FIXED' | 'PERCENT'; catalogSnapshot?: Record<string, OrderCatalogProduct> }) {
     if (Number(paidAmount) !== 0) throw new Error('أنشئ الطلب أولاً ثم سجّل الدفعة من كشف الحساب');
     if (!items.length || items.some(item => ![item.qCartons, item.qMeters].every(value => Number.isFinite(Number(value)) && Number(value)>=0) || Number(item.qCartons)+Number(item.qMeters)<=0)) throw new Error('كمية مادة الطلب غير صحيحة');
     let user = this.users.find(u => u.id == userId);
@@ -924,10 +934,13 @@ class SupabaseService {
         };
       }
 
-      const p = this.products.find(prod => prod.id == item.productId);
-      if (!p) throw new Error(`المنتج غير موجود (ID: ${item.productId})`);
+      const cached = this.products.find(prod => prod.id == item.productId);
+      if (!cached) throw new Error(`المنتج غير موجود (ID: ${item.productId})`);
+      const live = manualPricing?.catalogSnapshot?.[String(item.productId)];
+      const p = live ? { ...cached, ...toOrderPricingProduct(live) } : cached;
+      if (item.qCartons > 0 && needsCartonPackReview(p, this.categories)) throw new Error(`عدد الأمتار بالكارتون يحتاج تأكيد: ${p.code}`);
 
-      const prices = getAdjustedProductPrices(p, user.agentDetails);
+      const prices = getAdjustedProductPrices(p, user.agentDetails, this.categories);
       validateProductQuantities(p, this.categories, Number(item.qCartons), Number(item.qMeters));
       const totalPrice = calculateLineTotal(item.qCartons, prices.pricePerCarton, item.qMeters, prices.pricePerMeter);
       return {
@@ -957,6 +970,7 @@ class SupabaseService {
         item.unitPriceCarton = Number(prices.unitPriceCarton);
         item.unitPriceMeter = Number(prices.unitPriceMeter);
         item.priceAdjustmentNote = prices.priceAdjustmentNote;
+        item.catalogPricingSource = prices.catalogPricingSource;
         item.totalPrice = calculateLineTotal(item.quantityCartons, item.unitPriceCarton, item.quantityMeters, item.unitPriceMeter);
       });
     }
@@ -1072,7 +1086,14 @@ class SupabaseService {
     const newItems: OrderItem[] = items.map((item, idx) => {
       // Find product for volume info (even if active/inactive, we need volume)
       const product = this.products.find(p => p.id == item.productId);
-      if (!item.isSpecialRequest && product) validateProductQuantities(product, this.categories, Number(item.qCartons), Number(item.qMeters), item.productSaleMode);
+      const original = existingOrder.items.find(line => line.id === item.id && String(line.productId) === String(item.productId));
+      const saleMode = original ? original.productSaleMode ?? 'CARTON' : item.productSaleMode ?? product?.saleMode ?? 'CARTON';
+      if (!item.isSpecialRequest && product) {
+        validateProductQuantities(product, this.categories, Number(item.qCartons), Number(item.qMeters), saleMode);
+        if (saleMode === 'CARTON' && needsCartonPackReview(product, this.categories) && Number(item.qCartons) > (original?.quantityCartons ?? 0)) {
+          throw new Error(`عدد الأمتار بالكارتون يحتاج تأكيد: ${product.code}`);
+        }
+      }
 
       const details = item.isSpecialRequest && item.specialRequestDetails
         ? normalizeSpecialRequestDetails(item.specialRequestDetails, Number(item.qCartons))
@@ -1091,8 +1112,8 @@ class SupabaseService {
         productCode: item.productCode || (item.isSpecialRequest ? 'طلب خاص' : product?.code || '?'),
         productName: item.productName || product?.name,
         productPaintType: item.productPaintType || product?.paintType,
-        productSaleMode: item.productSaleMode ?? product?.saleMode ?? 'CARTON',
-        productMetersPerCarton: item.productMetersPerCarton ?? snapshotProductUnits(product).productMetersPerCarton,
+        productSaleMode: saleMode,
+        productMetersPerCarton: original ? original.productMetersPerCarton : item.productMetersPerCarton ?? snapshotProductUnits(product).productMetersPerCarton,
         paintColor: normalizePaintColor(item.paintColor),
         productDimensions: item.productDimensions || (item.isSpecialRequest ? 'أبعاد مخصصة' : product?.dimensions || '-'),
         quantityCartons: Number(item.qCartons),
@@ -1103,7 +1124,8 @@ class SupabaseService {
         isSpecialRequest: item.isSpecialRequest,
         specialRequestNote: item.specialRequestNote,
         specialRequestDetails: details,
-        priceAdjustmentNote: item.priceAdjustmentNote
+        priceAdjustmentNote: item.priceAdjustmentNote,
+        catalogPricingSource: item.catalogPricingSource
       };
     });
 
@@ -1591,7 +1613,7 @@ class SupabaseService {
   }
 
   async createProduct(userId: any, productData: any) {
-    const { id, imageUrl, isActive, metersPerCarton, volumePerCarton, saleMode, sale_mode, paintType, paint_type, imageNote, image_note, technicalSheetUrl, technical_sheet_url, ...rest } = productData;
+    const { id, imageUrl, isActive, metersPerCarton, volumePerCarton, saleMode, sale_mode, paintType, paint_type, imageNote, image_note, technicalSheetUrl, technical_sheet_url, cartonPackNeedsReview, ...rest } = productData;
     // Map frontend camelCase to DB snake_case
     const dbPayload = {
       ...rest,
@@ -1610,8 +1632,8 @@ class SupabaseService {
     await this.fetchProducts();
     this.notify();
   }
-  async updateProduct(userId: any, productData: any) {
-    const { id, imageUrl, isActive, metersPerCarton, volumePerCarton, saleMode, sale_mode, paintType, paint_type, imageNote, image_note, technicalSheetUrl, technical_sheet_url, ...rest } = productData;
+  async updateProduct(userId: any, productData: any, expected?: Product) {
+    const { id, imageUrl, isActive, metersPerCarton, volumePerCarton, saleMode, sale_mode, paintType, paint_type, imageNote, image_note, technicalSheetUrl, technical_sheet_url, cartonPackNeedsReview, ...rest } = productData;
     const dbPayload = {
       ...rest,
       image_url: imageUrl,
@@ -1624,8 +1646,15 @@ class SupabaseService {
       volume_per_carton: volumePerCarton
     };
 
-    const { error } = await supabase.from('products').update(dbPayload).eq('id', id);
+    let update = supabase.from('products').update(dbPayload).eq('id', id);
+    if (expected) {
+      update = update.eq('prices', JSON.stringify(expected.prices))
+        .eq('meters_per_carton', expected.metersPerCarton)
+        .eq('carton_pack_needs_review', !!expected.cartonPackNeedsReview);
+    }
+    const { data, error } = await update.select('id').maybeSingle();
     if (error) throw error;
+    if (!data) throw new Error('تغيّرت بيانات المنتج. أعد فتح المنتج وراجع السعر والتعبئة قبل الحفظ.');
     await this.fetchProducts();
     this.notify();
   }

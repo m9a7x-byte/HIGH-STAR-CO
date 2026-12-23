@@ -6,15 +6,16 @@ const t = i18n.t.bind(i18n);
 import React, { useState, useEffect, useMemo } from 'react';
 import { Search, AlertTriangle, Box, Layers, ShoppingBag, PaintBucket, Sparkles, MessageSquare, Plus, Check, Trash2, ArrowUpAZ, ArrowDownAZ, DollarSign, Edit, X } from 'lucide-react';
 import { Card, Button } from '../../../components/ui';
-import { AgentType, OrderItem, Product, SpecialRequestDetails, User } from '../../../types';
+import type { OrderItem, Product, SpecialRequestDetails, User } from '../../../types';
 import { STYROFOAM_CATEGORIES, ADHESIVE_CATEGORY } from '../../../lib/constants';
 import { db } from '../../../lib/db';
 import { ProductSortMode, sortProductsForCatalog } from '../../../lib/productSort';
-import { getCartProductPrices } from '../../../lib/pricing';
+import { getCartProductPrices, needsCartonPackReview } from '../../../lib/pricing';
 import { isPieceProduct } from '../../../lib/productFamilies';
 import { SpecialRequestEditor } from '../../../components/shared/SpecialRequestEditor';
 
 export type CatalogCartEntry = {
+    originalCartons?: number;
     m: number; c: number; isSpecial?: boolean; specialNote?: string; specialRequestDetails?: SpecialRequestDetails;
     productCode?: string; productDimensions?: string; unitPriceCarton?: number;
     unitPriceMeter?: number; priceAdjustmentNote?: string; paintColor?: string;
@@ -96,8 +97,9 @@ export const CatalogTab: React.FC<CatalogTabProps> = ({
             return isCategoryMatch && isTypeMatch && isSearchMatch;
         });
 
-        return sortProductsForCatalog(filtered, sortMode, user?.agentDetails?.type || AgentType.NORMAL);
-    }, [products, activeCat, searchTerm, mainType, db.categories, sortMode, user?.agentDetails?.type]);
+        return sortProductsForCatalog(filtered, sortMode, product =>
+            getCartProductPrices(product, user?.agentDetails, cart[product.id] || {}, editingOrderId != null, db.categories).pricePerCarton);
+    }, [products, activeCat, searchTerm, mainType, db.categories, sortMode, user?.agentDetails, cart, editingOrderId]);
 
     // Memoize the categories list for the UI buttons
     const uiCategories = useMemo(() => {
@@ -282,7 +284,8 @@ export const CatalogTab: React.FC<CatalogTabProps> = ({
                             ))
                         ) : filteredProducts.map(p => {
                             const inCart = cart[p.id];
-                            const price = getCartProductPrices(p, user?.agentDetails, inCart || {}, editingOrderId != null);
+                            const price = getCartProductPrices(p, user?.agentDetails, inCart || {}, editingOrderId != null, db.categories);
+                            const cartonHeld = needsCartonPackReview(p, db.categories);
                             const family = db.categories.find((c: any) => c.name === p.category)?.type;
                             const isAdhesive = family === 'ADHESIVE';
                             const isPaint = family === 'PAINT';
@@ -315,14 +318,14 @@ export const CatalogTab: React.FC<CatalogTabProps> = ({
                                         {isUnitProduct ? (
                                             <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-2 flex items-center h-16 transition-all"><span className="text-gray-400 font-bold text-xs px-3">{isPiece ? 'عدد القطع' : isPaint ? 'سطلة' : t('batch3.txt_hoh391_5353')}</span><div className="w-px h-6 bg-gray-200"></div><input aria-label={isPiece ? `عدد قطع ${p.code}` : undefined} type="number" min="0" step={isPiece ? "1" : undefined} placeholder="0" className="w-full h-full text-center text-2xl font-black text-gray-800 bg-transparent outline-none placeholder:text-gray-200" value={inCart?.c || ''} onChange={(e) => { const count = Number(e.target.value); if (isPiece && !Number.isInteger(count)) return; setCart(prev => ({ ...prev, [p.id]: { ...prev[p.id], m: 0, c: Math.max(0, count) } })); }} /></div>
                                         ) : (
-                                            <div className="grid grid-cols-2 gap-1.5 h-full"><div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-2 flex flex-col justify-center items-center h-20 relative overflow-hidden"><input type="number" min="0" placeholder="0" className="w-full text-center text-xl font-black text-gray-800 bg-transparent outline-none placeholder:text-gray-200 relative z-10" aria-label={`${t('agent_dashboard.carton')} ${p.code}`} value={inCart?.c || ''} onChange={(e) => setCart(prev => ({ ...prev, [p.id]: { ...prev[p.id], c: Number(e.target.value) } }))} /><span className="text-[10px] font-bold text-gray-400 mt-1 uppercase tracking-wide">{t('batch3.txt_zrhwww_5353')}</span><div className="absolute top-0 right-0 w-8 h-8 bg-blue-50 rounded-bl-full -mr-4 -mt-4 opacity-50"></div></div><div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-2 flex flex-col justify-center items-center h-20 transition-all"><input type="number" min="0" placeholder="0" className="w-full text-center text-xl font-black text-gray-800 bg-transparent outline-none placeholder:text-gray-200" aria-label={`${t('common.meter')} ${p.code}`} value={inCart?.m || ''} onChange={(e) => setCart(prev => ({ ...prev, [p.id]: { ...prev[p.id], m: Number(e.target.value) } }))} /><span className="text-[10px] font-bold text-gray-400 mt-1 uppercase tracking-wide">{t('batch3.txt_pxkoh8_5353')}</span></div></div>
+                                            <div className="grid grid-cols-2 gap-1.5 h-full"><div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-2 flex flex-col justify-center items-center h-20 relative overflow-hidden"><input type="number" min="0" placeholder="0" className="w-full text-center text-xl font-black text-gray-800 bg-transparent outline-none placeholder:text-gray-200 relative z-10" disabled={cartonHeld && !inCart?.originalCartons && !inCart?.c} max={cartonHeld ? inCart?.originalCartons || 0 : undefined} aria-label={`${t('agent_dashboard.carton')} ${p.code}`} value={inCart?.c || ''} onChange={(e) => setCart(prev => ({ ...prev, [p.id]: { ...prev[p.id], c: cartonHeld ? Math.min(Number(e.target.value), prev[p.id]?.originalCartons || 0) : Number(e.target.value) } }))} /><span className="text-[10px] font-bold text-gray-400 mt-1 uppercase tracking-wide">{t('batch3.txt_zrhwww_5353')}</span><div className="absolute top-0 right-0 w-8 h-8 bg-blue-50 rounded-bl-full -mr-4 -mt-4 opacity-50"></div></div><div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-2 flex flex-col justify-center items-center h-20 transition-all"><input type="number" min="0" placeholder="0" className="w-full text-center text-xl font-black text-gray-800 bg-transparent outline-none placeholder:text-gray-200" aria-label={`${t('common.meter')} ${p.code}`} value={inCart?.m || ''} onChange={(e) => setCart(prev => ({ ...prev, [p.id]: { ...prev[p.id], m: Number(e.target.value) } }))} /><span className="text-[10px] font-bold text-gray-400 mt-1 uppercase tracking-wide">{t('batch3.txt_pxkoh8_5353')}</span></div></div>
                                         )}
                                     </div>
                                     <div className="flex justify-between items-end border-t border-dashed border-gray-200 pt-4">
                                         <div className="flex items-center gap-4">
                                             <div className="flex flex-col">
                                                 <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-0.5">{isPiece ? 'سعر القطعة' : isPaint ? 'سعر السطلة' : isAdhesive ? t('products_tab.price_bag_label') : t('products_tab.price_carton_label')}</span>
-                                                <span className="text-xl font-black font-mono text-gray-800 group-hover:text-[#0e3c63] transition-colors">${price.pricePerCarton}</span>
+                                                <span className="text-xl font-black font-mono text-gray-800 group-hover:text-[#0e3c63] transition-colors">{cartonHeld && !inCart?.originalCartons ? t('products_tab.carton_pack_review') : `$${price.pricePerCarton}`}</span>
                                                 {isAdhesive && <span className="text-[10px] font-black text-purple-600 mt-1">باليت ${palletPrice}</span>}
                                             </div>
                                             {!isUnitProduct && <div className="flex flex-col border-r-2 border-gray-100 pr-4 mr-2"><span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-0.5">{t('batch3.txt_7ehqtv_5353')}</span><span className="text-lg font-bold font-mono text-gray-500">${price.pricePerMeter}</span></div>}

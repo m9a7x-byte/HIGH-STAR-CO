@@ -1,4 +1,4 @@
-import { AgentType, Product } from '../types';
+import type { Product } from '../types';
 
 export type ProductSortMode = 'ALPHA_ASC' | 'ALPHA_DESC' | 'PRICE_ASC' | 'PRICE_DESC';
 
@@ -39,15 +39,10 @@ export const compareProductsAlphabetically = (a: Product, b: Product) => {
     return compareText(String(a.id), String(b.id));
 };
 
-const getProductPrice = (product: Product, agentType: AgentType) => {
-    const prices = product.prices?.[agentType] || product.prices?.[AgentType.NORMAL] || product.prices?.[AgentType.VIP];
-    return Number(prices?.pricePerCarton || 0);
-};
-
 export const sortProductsForCatalog = (
     products: Product[],
     mode: ProductSortMode,
-    agentType: AgentType
+    getPrice: (product: Product) => number
 ) => {
     return [...products].sort((a, b) => {
         const alphaCompare = compareProductsAlphabetically(a, b);
@@ -55,7 +50,7 @@ export const sortProductsForCatalog = (
         if (mode === 'ALPHA_DESC') return -alphaCompare;
 
         if (mode === 'PRICE_ASC' || mode === 'PRICE_DESC') {
-            const priceCompare = getProductPrice(a, agentType) - getProductPrice(b, agentType);
+            const priceCompare = getPrice(a) - getPrice(b);
             if (priceCompare !== 0) return mode === 'PRICE_ASC' ? priceCompare : -priceCompare;
         }
 

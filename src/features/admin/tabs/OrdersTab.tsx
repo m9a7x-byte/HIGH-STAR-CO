@@ -13,15 +13,15 @@ import { Badge, Button, DateRangePicker, Input, Tooltip } from '../../../compone
 import { PaymentStatus, ProductionStatus, Order, OrderItem, Product, UserRole, AgentType, PaymentStatusLabels, ProductionStatusLabels } from '../../../types';
 import { PaginationControl } from '../../../components/shared/PaginationControl';
 import { ADHESIVE_CATEGORY } from '../../../lib/constants';
-import { db } from '../../../lib/db';
+import { db, toOrderPricingProduct } from '../../../lib/db';
 import { useAuth } from '../../../context/AuthContext';
 import { useToast } from '../../../context/ToastContext';
 import { UserSelector } from '../../../components/shared/UserSelector';
 import { ProductionConfirmationModal } from '../../../components/shared/ProductionConfirmationModal';
 import { formatDate } from '../../../lib/dateUtils';
 import { sortOrderItemsByProductCode } from '../../../lib/orderItems';
-import { getAdjustedProductPrices } from '../../../lib/pricing';
-import { calculateLineTotal, calculateOrderTotals, formatOrderUnitPrice, roundMoney } from '../../../lib/orderMoney';
+import { applyPriceIncrease, getAdjustedProductPrices, getFoamCartonPrice, needsCartonPackReview } from '../../../lib/pricing';
+import { calculateLineTotal, calculateOrderTotals, formatOrderUnitPrice } from '../../../lib/orderMoney';
 
 import { SpecialRequestEditor } from '../../../components/shared/SpecialRequestEditor';
 import { getSpecialRequestTitle, getSpecialRequestUnit } from '../../../lib/specialRequests';
@@ -30,8 +30,8 @@ type PriceEditScope = 'edit' | 'manual';
 type PriceField = 'unitPriceCarton' | 'unitPriceMeter';
 type PriceEditTarget = { scope: PriceEditScope; itemId: OrderItem['id']; field: PriceField; value: string };
 type CatalogPrices = ReturnType<typeof getAdjustedProductPrices>;
-type ManualOrderItem = OrderItem & { catalogPrices?: CatalogPrices; catalogCategory?: Product['category'] };
-type CatalogPriceChange = { item: OrderItem; current: CatalogPrices; unit: ReturnType<typeof getProductUnit> };
+type ManualOrderItem = OrderItem & { catalogPrices?: CatalogPrices; catalogCategory?: Product['category']; catalogCartonHeld?: boolean };
+type CatalogPriceChange = { item: OrderItem; current: CatalogPrices; held: boolean; unit: ReturnType<typeof getProductUnit> };
 type CatalogPriceChoice = 'catalog' | 'draft';
 
 const sameCatalogPrices = (a: CatalogPrices, b: CatalogPrices) =>
@@ -60,7 +60,7 @@ const ManualOrderPriceReview = ({ changes, saving, error, onCancel, onChoose }: 
                 راجع فرق الأسعار للأصناف أدناه واختر السعر الذي تريد حفظ الطلب به.
             </p>
             <ul className="my-4 space-y-3">
-                {changes.map(({ item, current, unit }) => (
+                {changes.map(({ item, current, held, unit }) => (
                     <li key={item.productId} className="rounded-xl border border-slate-200 p-3">
                         <p className="font-bold">{item.productName || item.productCode} <bdi className="font-normal">{item.productDimensions}</bdi></p>
                         <dl className="mt-2 grid grid-cols-2 gap-3 text-sm">
@@ -70,7 +70,7 @@ const ManualOrderPriceReview = ({ changes, saving, error, onCancel, onChoose }: 
                             ].map(({ label, unitPrice, meterPrice }) => (
                                 <div key={label}>
                                     <dt className="mb-1 font-bold">{label}</dt>
-                                    <dd><bdi dir="ltr">${formatOrderUnitPrice(unitPrice)}</bdi> / {unit}</dd>
+                                    {!held && <dd><bdi dir="ltr">${formatOrderUnitPrice(unitPrice)}</bdi> / {unit}</dd>}
                                     {unit === 'كارتون' && <dd><bdi dir="ltr">${formatOrderUnitPrice(meterPrice)}</bdi> / متر مفرد</dd>}
                                 </div>
                             ))}
@@ -164,6 +164,7 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
     const [editingOrderItems, setEditingOrderItems] = useState<OrderItem[]>([]);
     const [priceEditTarget, setPriceEditTarget] = useState<PriceEditTarget | null>(null);
     const [isOrderSaving, setIsOrderSaving] = useState(false);
+    const [orderSaveError, setOrderSaveError] = useState('');
     const orderSaveInProgress = React.useRef(false);
     const [editCustomPricePercentage, setEditCustomPricePercentage] = useState('');
     const [discountValue, setDiscountValue] = useState<number>(0);
@@ -333,9 +334,31 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
     };
 
     const closeOrderEditor = () => {
+        setOrderSaveError('');
         setPriceEditTarget(null);
         setEditingOrder(null);
         setEditingOrderItems([]);
+    };
+
+    const verifyAddedLines = async (order: Order, items: OrderItem[]) => {
+        const added = items.filter(line => !line.isSpecialRequest && !order.items.some(original => original.id === line.id));
+        if (!added.length) return;
+        const agentDetails = agents.find((agent: { id: string | number }) => agent.id === order.agentId)?.agentDetails;
+        if (!agentDetails) throw new Error('بيانات تسعير الوكيل غير متوفرة.');
+        const rows = await db.loadOrderCatalogPrices(added.map(line => line.productId));
+        const live = new Map(rows.map(row => [String(row.id), toOrderPricingProduct(row)]));
+        for (const line of added) {
+            const product = live.get(String(line.productId));
+            if (!product) throw new Error(`المنتج غير متاح: ${line.productCode}`);
+            const current = getAdjustedProductPrices(product, agentDetails, db.categories);
+            const manual = line.priceAdjustmentNote?.startsWith('سعر يدوي');
+            const changedQuote = !manual && (line.unitPriceMeter !== current.pricePerMeter || line.unitPriceCarton !== current.pricePerCarton);
+            if (changedQuote || line.productSaleMode !== product.saleMode || line.productMetersPerCarton !== product.metersPerCarton ||
+                (line.quantityCartons > 0 && needsCartonPackReview(product, db.categories))) {
+                await db.fetchProducts();
+                throw new Error(`تغيّر تسعير أو تعبئة ${line.productCode}. احذف السطر الجديد وأضفه مجدداً لمراجعة السعر.`);
+            }
+        }
     };
 
     const handleSaveOrderChanges = async () => {
@@ -359,9 +382,11 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
             return;
         }
 
+        setOrderSaveError('');
         orderSaveInProgress.current = true;
         setIsOrderSaving(true);
         try {
+            await verifyAddedLines(editingOrder, editingOrderItems);
             const items = editingOrderItems.map(item => ({
                 ...item,
                 qMeters: item.quantityMeters,
@@ -371,7 +396,7 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
             toast.success('تم حفظ التغييرات بنجاح');
             closeOrderEditor();
         } catch (error: any) {
-            toast.error(error.message || 'تعذر حفظ التغييرات');
+            setOrderSaveError(error.message || 'تعذر حفظ التغييرات');
         } finally {
             orderSaveInProgress.current = false;
             setIsOrderSaving(false);
@@ -429,11 +454,13 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
             if (!agent || !agent.agentDetails) return;
             const exists = editingOrderItems.find(i => i.productId === p.id);
             if (exists) { toast.info('المنتج موجود بالفعل'); return; }
-            const prices = getAdjustedProductPrices(prodDetails, agent.agentDetails);
+            const prices = getAdjustedProductPrices(prodDetails, agent.agentDetails, db.categories);
+            const held = needsCartonPackReview(p, db.categories);
             const newItem: OrderItem = {
                 id: Date.now(), productId: p.id, productCode: p.code, productName: p.name, productPaintType: p.paintType, ...snapshotProductUnits(p), productDimensions: p.dimensions,
-                quantityCartons: 1, quantityMeters: 0, unitPriceCarton: prices.pricePerCarton,
-                unitPriceMeter: prices.pricePerMeter, totalPrice: prices.pricePerCarton,
+                quantityCartons: held ? 0 : 1, quantityMeters: held ? 1 : 0, unitPriceCarton: prices.pricePerCarton,
+                unitPriceMeter: prices.pricePerMeter, totalPrice: held ? prices.pricePerMeter : prices.pricePerCarton,
+                catalogPricingSource: 'catalog',
                 priceAdjustmentNote: prices.increasePercent > 0 ? `زيادة ${prices.increasePercent}%` : undefined
             };
             setEditingOrderItems(prev => sortOrderItemsByProductCode([...prev, newItem]));
@@ -443,8 +470,9 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
 
     const metersInCarton = (item: OrderItem) => {
         const product = products.find((p: Product) => p.id == item.productId);
-        if (item.isSpecialRequest || isUnitPricedProduct(product, db.categories, item.productSaleMode)) return 0;
-        const meters = Number(item.productMetersPerCarton ?? product?.metersPerCarton ?? 0);
+        if (item.isSpecialRequest || needsCartonPackReview(product, db.categories) || isUnitPricedProduct(product, db.categories, item.productSaleMode)) return 0;
+        // A historical row can predate packing snapshots. Only derive a carton from its own pack.
+        const meters = Number(item.productMetersPerCarton ?? 0);
         return Number.isFinite(meters) && meters > 0 ? meters : 0;
     };
 
@@ -457,7 +485,8 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
             unitPriceCarton,
             unitPriceMeter,
             totalPrice,
-            priceAdjustmentNote: note
+            priceAdjustmentNote: note,
+            catalogPricingSource: undefined
         };
     };
 
@@ -472,11 +501,14 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
         const meters = field === 'unitPriceMeter' ? metersInCarton(item) : 0;
         const carton = field === 'unitPriceCarton' ? price : item.unitPriceCarton;
         const nextCarton = meters > 0
-            ? (original && price === original.unitPriceMeter ? original.unitPriceCarton : roundMoney(price * meters))
+            ? (original && price === original.unitPriceMeter ? original.unitPriceCarton : getFoamCartonPrice(price, meters))
             : carton;
         const nextMeter = field === 'unitPriceMeter' ? price : item.unitPriceMeter;
         const restoredOriginal = original && original.unitPriceCarton === nextCarton && original.unitPriceMeter === nextMeter;
-        return withItemPrices(item, nextCarton, nextMeter, restoredOriginal ? original.priceAdjustmentNote : 'سعر يدوي');
+        return restoredOriginal ? { ...item, unitPriceCarton: nextCarton, unitPriceMeter: nextMeter,
+            totalPrice: calculateLineTotal(item.quantityCartons, nextCarton, item.quantityMeters, nextMeter),
+            priceAdjustmentNote: original.priceAdjustmentNote, catalogPricingSource: original.catalogPricingSource
+        } : withItemPrices(item, nextCarton, nextMeter, 'سعر يدوي');
     };
 
     const displayPrice = (item: OrderItem, scope: PriceEditScope, field: PriceField, label: string, canEdit: boolean) => {
@@ -522,12 +554,12 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
     };
 
     const applyPricePercentage = (items: OrderItem[], percentage: number) => {
-        const multiplier = 1 + percentage / 100;
         return items.map(item => {
             if (item.isSpecialRequest) return item;
-            const meterPrice = item.unitPriceMeter > 0 ? roundMoney(item.unitPriceMeter * multiplier) : item.unitPriceMeter;
-            const cartonPrice = roundMoney(item.unitPriceCarton * multiplier);
-            return withItemPrices(item, cartonPrice, meterPrice, `زيادة ${percentage}%`) ?? item;
+            const meterPrice = applyPriceIncrease(item.unitPriceMeter, percentage);
+            const pack = metersInCarton(item);
+            const cartonPrice = pack > 0 ? getFoamCartonPrice(meterPrice, pack) : applyPriceIncrease(item.unitPriceCarton, percentage);
+            return withItemPrices(item, cartonPrice, meterPrice, `سعر يدوي - زيادة ${percentage}%`) ?? item;
         });
     };
 
@@ -619,6 +651,8 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
     const selectedManualProduct = productsForManual.find((product: Product) => product.id === manualProductDraft?.productId);
     const selectedManualProductUsesMeters = selectedManualProduct && !isUnitPricedProduct(selectedManualProduct, db.categories);
 
+    const selectedManualCartonHeld = needsCartonPackReview(selectedManualProduct, db.categories);
+
     const selectManualProduct = (product: Product) => {
         if (manualOrderItems.some(item => String(item.productId) === String(product.id))) {
             toast.info('المنتج موجود بالفعل في السلة');
@@ -641,6 +675,7 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
         const quantityCartons = manualQuantityValue(manualProductDraft.count);
         const quantityMeters = selectedManualProductUsesMeters ? manualQuantityValue(manualProductDraft.meters) : 0;
         try {
+            if (selectedManualCartonHeld && quantityCartons > 0) throw new Error(t('products_tab.carton_pack_review'));
             validateProductQuantities(p, db.categories, quantityCartons, quantityMeters);
         } catch (error) {
             if (error instanceof Error) toast.error(error.message);
@@ -648,7 +683,7 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
         }
         if (quantityCartons + quantityMeters <= 0) { toast.error('أدخل كمية أكبر من صفر'); return; }
 
-        const prices = getAdjustedProductPrices(p, agent.agentDetails);
+        const prices = getAdjustedProductPrices(p, agent.agentDetails, db.categories);
         const newItem: ManualOrderItem = {
             id: Date.now(),
             productId: p.id,
@@ -660,7 +695,9 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
             unitPriceMeter: prices.pricePerMeter,
             catalogPrices: prices,
             catalogCategory: p.category,
+            catalogCartonHeld: selectedManualCartonHeld,
             totalPrice: calculateLineTotal(quantityCartons, prices.pricePerCarton, quantityMeters, prices.pricePerMeter),
+            catalogPricingSource: 'catalog',
             priceAdjustmentNote: prices.increasePercent > 0 ? `زيادة ${prices.increasePercent}%` : undefined,
             isSpecialRequest: false
         };
@@ -719,9 +756,15 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
                     await db.fetchProducts();
                     throw new Error(`تغيّرت بيانات التعبئة أو وحدة بيع ${item.productCode} ${item.productDimensions}. احذف السطر وأضف الصنف مجدداً.`);
                 }
-                const current = getAdjustedProductPrices(product, agentDetails);
+                const liveProduct = toOrderPricingProduct(product);
+                const held = needsCartonPackReview(liveProduct, db.categories);
+                if (held !== item.catalogCartonHeld || (held && item.quantityCartons > 0)) {
+                    await db.fetchProducts();
+                    throw new Error(`تغيّرت حالة تعبئة ${item.productCode}. احذف السطر وأضفه مجدداً.`);
+                }
+                const current = getAdjustedProductPrices(liveProduct, agentDetails, db.categories);
                 if (!sameCatalogPrices(item.catalogPrices, current)) {
-                    changes.push({ item, current, unit: getProductUnit(draftProducts.get(key), db.categories, item.productSaleMode) });
+                    changes.push({ item, current, held, unit: getProductUnit(draftProducts.get(key), db.categories, item.productSaleMode) });
                 }
             }
             const reviewedPricesStillMatch = changes.length === catalogPriceChanges.length
@@ -734,14 +777,14 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
             }
 
             const changesByProduct = new Map(changes.map(change => [String(change.item.productId), change.current]));
-            const pricedItems = manualOrderItems.map(({ catalogPrices, catalogCategory, ...item }: ManualOrderItem) => {
+            const pricedItems = manualOrderItems.map(({ catalogPrices, catalogCategory, catalogCartonHeld, ...item }: ManualOrderItem) => {
                 const current = changesByProduct.get(String(item.productId));
                 if (!current || item.isSpecialRequest) return item;
-                if (priceChoice === 'draft') return { ...item, priceAdjustmentNote: item.priceAdjustmentNote || 'سعر يدوي' };
+                if (priceChoice === 'draft') return { ...item, priceAdjustmentNote: 'سعر يدوي', catalogPricingSource: undefined };
                 const note = current.increasePercent > 0 ? `زيادة ${current.increasePercent}%` : undefined;
                 const updated = withItemPrices(item, current.pricePerCarton, current.pricePerMeter, note);
                 if (!updated) throw new Error(`سعر مادة الطلب غير صحيح: ${item.productCode}`);
-                return { ...updated, priceAdjustmentNote: note };
+                return { ...updated, priceAdjustmentNote: note, catalogPricingSource: 'catalog' as const };
             });
             const itemsPayload = pricedItems.map(i => ({
                 productId: i.productId,
@@ -1052,6 +1095,8 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
                                             const preview = previewItem(item, 'edit') ?? item;
                                             const savedPriceNote = editingOrder.items.find(line => line.id === item.id)?.priceAdjustmentNote;
                                             const itemProduct = products.find((p: any) => String(p.id) === String(item.productId));
+                                            const cartonHeld = needsCartonPackReview(itemProduct, db.categories);
+                                            const originalCartons = editingOrder?.items.find(line => line.id === item.id)?.quantityCartons ?? 0;
                                             const isAdhesiveItem = isUnitPricedProduct(itemProduct, db.categories, item.productSaleMode);
                                             const itemFamily = getProductFamily(itemProduct, db.categories);
                                             const itemUnit = getProductUnit(itemProduct, db.categories, item.productSaleMode);
@@ -1093,12 +1138,12 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
                                                                 <label className="text-[8px] font-black text-gray-400 block mb-1 uppercase">
                                                                     {item.isSpecialRequest ? getSpecialRequestUnit(item.specialRequestDetails) : itemUnit}
                                                                 </label>
-                                                                {!canEditQuantities || item.isSpecialRequest ? <div className="w-14 p-2 bg-white border border-gray-100 rounded-xl text-center font-black text-lg text-gray-400 shadow-inner">{item.quantityCartons}</div> : <input type="number" min="0" className="w-20 p-2 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus:border-[#0e3c63] outline-none" value={item.quantityCartons} onChange={(e) => { const n = [...editingOrderItems]; n[idx].quantityCartons = Math.max(0, Number(e.target.value)); n[idx].totalPrice = calculateLineTotal(n[idx].quantityCartons, n[idx].unitPriceCarton, n[idx].quantityMeters, n[idx].unitPriceMeter || 0); setEditingOrderItems(n); }} />}
+                                                                {!canEditQuantities || item.isSpecialRequest || (cartonHeld && !originalCartons) ? <div className="w-14 p-2 bg-white border border-gray-100 rounded-xl text-center font-black text-lg text-gray-400 shadow-inner">{item.quantityCartons}</div> : <input type="number" min="0" className="w-20 p-2 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus:border-[#0e3c63] outline-none" value={item.quantityCartons} onChange={(e) => { const n = [...editingOrderItems]; n[idx].quantityCartons = Math.max(0, Math.min(Number(e.target.value), cartonHeld ? originalCartons : Infinity)); n[idx].totalPrice = calculateLineTotal(n[idx].quantityCartons, n[idx].unitPriceCarton, n[idx].quantityMeters, n[idx].unitPriceMeter || 0); setEditingOrderItems(n); }} />}
                                                             </div>
 
                                                             <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-sm">
                                                                 <span className="text-[9px] font-black text-gray-500 block mb-1">{item.isSpecialRequest ? 'السعر' : `سعر ال${itemUnit}`}</span>
-                                                                {displayPrice(item, 'edit', 'unitPriceCarton', item.isSpecialRequest ? 'السعر' : `سعر ال${itemUnit}`, canEditPrices && !isOrderSaving && !derivedCarton)}
+                                                                {cartonHeld && !originalCartons ? t('products_tab.carton_pack_review') : displayPrice(item, 'edit', 'unitPriceCarton', item.isSpecialRequest ? 'السعر' : `سعر ال${itemUnit}`, canEditPrices && !isOrderSaving && !derivedCarton && !cartonHeld)}
                                                             </div>
 
                                                             {/* Meters Logic - Only for Normal Items */}
@@ -1203,6 +1248,7 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
                                                 <p className="text-emerald-400 text-[10px] font-black uppercase tracking-widest mb-1">الصافي النهائي للمطالبة</p>
                                                 <h2 className="text-4xl font-black font-mono text-emerald-400 tracking-tighter">${currentFinalTotal.toLocaleString()}</h2>
                                             </div>
+                                            {orderSaveError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm font-bold text-red-800">{orderSaveError}</p>}
                                             <Button disabled={isOrderSaving || Boolean(priceEditTarget)} onClick={handleSaveOrderChanges} className="w-full h-16 bg-emerald-500 hover:bg-emerald-600 text-white text-lg font-black rounded-2xl shadow-xl transition-all group flex items-center justify-center gap-3"><Save size={22} /> {isOrderSaving ? 'جارٍ حفظ الطلب…' : 'حفظ وإرسال التحديث'}</Button>
                                             <button type="button" disabled={isOrderSaving} onClick={closeOrderEditor} className="w-full min-h-11 font-black text-white hover:underline">إلغاء تعديل الطلب</button>
                                         </div>
@@ -1373,12 +1419,12 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
                                                     <bdi className="min-w-0 wrap-anywhere text-xs font-bold text-slate-600">{selectedManualProduct.code} · {selectedManualProduct.dimensions}</bdi>
                                                 </div>
                                                 <div className={`grid gap-3 ${selectedManualProductUsesMeters ? 'grid-cols-2' : ''}`}>
-                                                    <ManualQuantityField
+                                                    {selectedManualCartonHeld ? <span className="self-center text-sm font-bold text-amber-800">{t('products_tab.carton_pack_review')}</span> : <ManualQuantityField
                                                         label={t(manualQuantityLabels[getProductUnit(selectedManualProduct, db.categories)])}
                                                         icon={Box} autoFocus whole={isPieceProduct(selectedManualProduct)}
                                                         value={manualProductDraft.count}
                                                         onChange={count => setManualProductDraft({ ...manualProductDraft, count })}
-                                                    />
+                                                    />}
                                                     {selectedManualProductUsesMeters && (
                                                         <ManualQuantityField
                                                             label={t(extraMetersLabel)} icon={Ruler}
@@ -1420,6 +1466,7 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
                                                 const itemFamily = getProductFamily(product, db.categories);
                                                 const itemUnit = getProductUnit(product, db.categories, item.productSaleMode);
                                                 const derivedCarton = metersInCarton(item) > 0;
+                                                const cartonHeld = needsCartonPackReview(product, db.categories);
                                                 const preview = previewItem(item, 'manual') ?? item;
                                                 return (
                                                     <div key={idx} className={`bg-white p-4 rounded-[1.5rem] border flex flex-col items-stretch shadow-sm gap-3 transition-all ${item.isSpecialRequest ? 'border-amber-200 bg-amber-50/70' : 'border-gray-200 hover:border-[#0e3c63]/30 hover:shadow-md'}`}>
@@ -1455,7 +1502,7 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
                                                             <div className="flex min-w-max justify-center gap-2 items-end">
                                                             <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
                                                                 <label className="text-[9px] font-black text-gray-500 block mb-1 uppercase">{item.isSpecialRequest ? getSpecialRequestUnit(item.specialRequestDetails) : t(manualQuantityLabels[itemUnit])}</label>
-                                                                {item.isSpecialRequest ? <div className="w-20 py-2 font-black text-lg">{item.quantityCartons}</div> : (<ManualQuantityInput
+                                                                {item.isSpecialRequest || cartonHeld ? <div className="w-20 py-2 font-black text-lg">{item.quantityCartons}</div> : (<ManualQuantityInput
                                                                     whole={isPieceProduct(product, item.productSaleMode)}
                                                                     label={t(manualQuantityLabels[itemUnit])}
                                                                     className="w-24 h-10 bg-white border border-gray-200 rounded-xl text-center font-black text-lg focus-visible:outline-2 focus-visible:outline-[#0e3c63] shadow-sm"
@@ -1478,7 +1525,7 @@ export const OrdersTab = ({ orders, onViewOrder, renderDeleteOrder, isDateInRang
 
                                                             <div className="text-center px-2 py-1 rounded-xl bg-white border border-gray-100 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
                                                                 <label className="text-[9px] font-black text-gray-400 block mb-1 uppercase">{!isAdhesive && !item.isSpecialRequest ? 'سعر الكارتون' : 'السعر'}</label>
-                                                                {displayPrice(item, 'manual', 'unitPriceCarton', !isAdhesive && !item.isSpecialRequest ? 'سعر الكارتون' : 'السعر', !isManualSaving && !derivedCarton)}
+                                                                {cartonHeld ? t('products_tab.carton_pack_review') : displayPrice(item, 'manual', 'unitPriceCarton', !isAdhesive && !item.isSpecialRequest ? 'سعر الكارتون' : 'السعر', !isManualSaving && !derivedCarton)}
                                                             </div>
 
                                                             {!isAdhesive && !item.isSpecialRequest && (

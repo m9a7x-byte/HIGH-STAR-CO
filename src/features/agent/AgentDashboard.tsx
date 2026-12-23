@@ -176,7 +176,7 @@ export const AgentDashboard = () => {
             const snapshot = quantity as AgentCartEntry;
             if ((Number(pid)<0 || snapshot.isSpecial) && !editingAgentOrder) return { totalPrice: 0 };
             const product = products.find(p => String(p.id) === pid);
-            const prices = getCartProductPrices(product, effectiveUser?.agentDetails, snapshot, Boolean(editingAgentOrder));
+            const prices = getCartProductPrices(product, effectiveUser?.agentDetails, snapshot, Boolean(editingAgentOrder), db.categories);
             return { totalPrice: calculateLineTotal(snapshot.c || 0, prices.pricePerCarton, snapshot.m || 0, prices.pricePerMeter) };
         });
         return calculateOrderTotals(lines, editingAgentOrder?.discountValue || 0, editingAgentOrder?.discountType || 'FIXED').total;
@@ -226,7 +226,7 @@ export const AgentDashboard = () => {
             }
 
             const product = products.find(p => Number(p.id) === id);
-            const prices = getAdjustedProductPrices(product, effectiveUser?.agentDetails);
+            const prices = getAdjustedProductPrices(product, effectiveUser?.agentDetails, db.categories);
             const q = qty as AgentCartEntry;
             const original = editingAgentOrder?.items.find(item => !item.isSpecialRequest && Number(item.productId) === id
                 && (item.productSaleMode || 'CARTON') === (qData.productSaleMode || product?.saleMode || 'CARTON'));
@@ -236,14 +236,15 @@ export const AgentDashboard = () => {
                 qCartons: q.c || 0,
                 paintColor: qData.paintColor,
                 ...(includePricing ? {
+                    id: original?.id,
                     productCode: original?.productCode ?? product?.code,
-                    ...snapshotProductUnits(product),
-                    productSaleMode: qData.productSaleMode ?? product?.saleMode ?? 'CARTON',
-                    productMetersPerCarton: qData.productMetersPerCarton ?? snapshotProductUnits(product).productMetersPerCarton,
+                    productSaleMode: original ? original.productSaleMode ?? 'CARTON' : product?.saleMode ?? 'CARTON',
+                    productMetersPerCarton: original ? original.productMetersPerCarton : snapshotProductUnits(product).productMetersPerCarton,
                     productDimensions: original?.productDimensions ?? product?.dimensions,
                     unitPriceCarton: original?.unitPriceCarton ?? prices.pricePerCarton,
                     unitPriceMeter: original?.unitPriceMeter ?? prices.pricePerMeter,
-                    priceAdjustmentNote: prices.increasePercent > 0 ? `زيادة ${prices.increasePercent}%` : undefined
+                    catalogPricingSource: original?.catalogPricingSource,
+                    priceAdjustmentNote: original ? original.priceAdjustmentNote : (prices.increasePercent > 0 ? `زيادة ${prices.increasePercent}%` : undefined)
                 } : {})
             };
         }).filter(i => i.qMeters > 0 || i.qCartons > 0 || i.isSpecial);
@@ -261,10 +262,11 @@ export const AgentDashboard = () => {
         order.items.forEach((item, index) => {
             const key = item.isSpecialRequest ? -(Date.now() + index) : Number(item.productId);
             nextCart[key] = {
+                originalCartons: item.quantityCartons,
                 m: item.quantityMeters || 0,
                 c: item.quantityCartons || 0,
                 paintColor: item.paintColor,
-                productSaleMode: item.productSaleMode,
+                productSaleMode: item.productSaleMode ?? 'CARTON',
                 productMetersPerCarton: item.productMetersPerCarton,
                 isSpecial: item.isSpecialRequest,
                 specialNote: item.specialRequestNote,

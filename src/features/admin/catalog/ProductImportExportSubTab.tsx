@@ -216,8 +216,12 @@ export const ProductImportExportSubTab: React.FC<ProductImportExportSubTabProps>
             for (const [index, entry] of prepared.entries()) {
                 if (!entry) { setImportProgress(index + 1); continue; }
                 const { target, payload } = entry;
-                const { data, error } = await supabase.from('products').update(payload).eq('id', target.id).select('id').single();
-                if (error || !data) throw new Error(`تم تحديث ${updated} منتج قبل التوقف. تعذر حفظ ${target.code}: ${error?.message || 'لا توجد صلاحية للتعديل'}`);
+                const { data, error } = await supabase.from('products').update(payload)
+                    .eq('id', target.id).eq('prices', JSON.stringify(target.prices))
+                    .eq('meters_per_carton', target.metersPerCarton)
+                    .eq('carton_pack_needs_review', !!target.cartonPackNeedsReview)
+                    .select('id').maybeSingle();
+                if (error || !data) throw new Error(`تم تحديث ${updated} منتج قبل التوقف. تعذر حفظ ${target.code}: ${error?.message || 'تغيّرت بيانات المنتج أو صلاحية التعديل. حدّث الكتالوج ثم راجع الملف.'}`);
                 updated += 1;
                 setImportProgress(index + 1);
             }
