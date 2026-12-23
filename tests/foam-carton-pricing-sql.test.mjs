@@ -45,12 +45,54 @@ test('metered cartons stay consistent through imports, edits, quote changes and 
         });
         const legacy = [line(2,59.4,1.52,2), line(1,38.28,1.60)];
         await db.query('insert into orders(agent_id,items,is_manual) values ($1,$2,false)', [agentId, legacy]);
+        const issued = {...line(1,26,1.25,2,3),id:101,productSaleMode:'CARTON',productMetersPerCarton:20};
+        const corrected = {...issued,unitPriceCarton:25,totalPrice:53.75};
+        const seedInvoice = async lines => (await db.query(
+            `insert into orders(agent_id,items,is_manual,discount_type,discount_value,sub_total_amount,total_amount)
+             values ($1,$2,true,'PERCENT',10,$3,round($3::numeric * 0.9,2)) returning id`,
+            [agentId,lines,lines.reduce((sum,item) => sum + item.totalPrice,0)])).rows[0].id;
+        const issuedOrder = await seedInvoice([issued]);
+        const marked = {...issued,priceAdjustmentNote:'زيادة 5%'};
+        const markedOrder = await seedInvoice([marked]);
+        const manual = {...issued,id:102,priceAdjustmentNote:'سعر يدوي'};
+        const mixedOrder = await seedInvoice([issued,manual]);
+        const paint = {...issued,productId:4,productCode:'T-4'};
+        const paintOrder = await seedInvoice([paint]);
+        const meterOnly = {...issued,quantityCartons:0,totalPrice:3.75};
+        const meterOrder = await seedInvoice([meterOnly]);
         await db.exec(readMigration('20261217112215_guard_manual_order_catalog_snapshot.sql'));
         await db.exec(readMigration('20261223091018_enforce_foam_carton_pricing.sql'));
         await db.exec(readMigration('20261223091736_verify_new_staff_order_rates.sql'));
+        await db.exec(readMigration('20261223131710_allow_historical_carton_corrections.sql'));
         await db.query("insert into agent_details values ($1,'NORMAL',false,0)",[agentId]);
         await db.exec('create trigger capture_order_product_units before insert or update of items on orders for each row execute function private.capture_order_product_units()');
         await db.exec('create trigger validate_agent_order_finance before insert or update on orders for each row execute function private.validate_agent_order_finance()');
+        const repair = (id,items,subtotal,total,discount=10) => db.query(
+            'update orders set items=$1,sub_total_amount=$2,total_amount=$3,discount_value=$4 where id=$5',
+            [items,subtotal,total,discount,id]);
+        // The historic pack and meter both differ from the current catalog. No other line
+        // fields, receipt details, discount, or extension may be changed by this exception.
+        for (const item of [
+            {...corrected,id:102}, {...corrected,quantityCartons:3,totalPrice:78.75},
+            {...corrected,unitPriceMeter:1.1,unitPriceCarton:22,totalPrice:47.3},
+            {...corrected,unitPriceCarton:24.99}, {...corrected,totalPrice:53.74}
+        ]) await assert.rejects(repair(issuedOrder,[item],item.totalPrice,Math.round(item.totalPrice*90)/100),{code:'P4091'});
+        await assert.rejects(repair(issuedOrder,[corrected,corrected],107.50,96.75),{code:'P4091'});
+        await assert.rejects(repair(mixedOrder,[manual,corrected],109.50,98.55),{code:'P4091'});
+        await assert.rejects(repair(mixedOrder,[corrected,{...manual,totalPrice:50}],103.75,93.38),{code:'P4091'});
+        await assert.rejects(repair(issuedOrder,[corrected],53.75,53.75,0),{code:'P4091'});
+        await assert.rejects(repair(issuedOrder,[corrected],53.75,48.37),{code:'P4091'});
+        await assert.rejects(repair(markedOrder,[{...corrected,priceAdjustmentNote:marked.priceAdjustmentNote}],53.75,48.38),{code:'P4091'});
+        await assert.rejects(repair(paintOrder,[{...paint,unitPriceCarton:25,totalPrice:53.75}],53.75,48.38),{code:'P4091'});
+        await assert.rejects(repair(meterOrder,[{...meterOnly,unitPriceCarton:25}],3.75,3.38),{code:'P4091'});
+        await db.query("select set_config('test.user',$1,false)",[agentId]);
+        await assert.rejects(repair(issuedOrder,[corrected],53.75,48.38),/لا يمكن للوكيل/);
+        await db.query("select set_config('test.user','',false)");
+        await repair(issuedOrder,[corrected],53.75,48.38);
+        await repair(mixedOrder,[corrected,manual],109.50,98.55);
+        assert.deepEqual((await db.query('select items from orders where id=$1',[mixedOrder])).rows[0].items,[corrected,manual]);
+        assert.deepEqual((await db.query('select items,discount_value,total_amount from orders where id=$1',[issuedOrder])).rows[0],
+            {items:[corrected],discount_value:'10',total_amount:'48.38'});
         assert.equal(await rate(1),38.4);
         assert.deepEqual((await db.query('select items from orders where id=1')).rows[0].items,legacy);
         assert.equal((await product(2)).carton_pack_needs_review,true);
