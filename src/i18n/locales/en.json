@@ -3863,6 +3863,8 @@
                     "all":  "All"
                 },
     "products_tab":  {
+                         "carton_pack_review": "Meter sales only until meters per carton is confirmed",
+                         "confirm_carton_pack": "Confirm the pack size and enable carton sales",
                          "search_products":  "Search by product code...",
                          "category_none":  "Select category (None)",
                          "foam_products_badge":  "Foam Products",

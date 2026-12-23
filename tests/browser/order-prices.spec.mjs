@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 const openEditor = async (page) => {
     await page.goto('/tests/browser/index.html?view=admin&tab=orders');
     await page.getByPlaceholder('بحث باسم الوكيل أو رقم الطلب...').fill('34');
-    await page.getByRole('button', { name: 'تعديل الطلب', exact: true }).click();
+    await page.getByRole('row', { name: /^#34 / }).getByRole('button', { name: 'تعديل الطلب', exact: true }).click();
     return page.getByRole('dialog', { name: 'تعديل ومراجعة الطلب المالي #34' });
 };
 
@@ -60,7 +60,7 @@ test('closing the order or saving after restoring the original price produces no
     await changeMeter('4');
     await dialog.getByRole('button', { name: 'إلغاء تعديل الطلب', exact: true }).click();
     await expect(dialog).toBeHidden();
-    await page.getByRole('button', { name: 'تعديل الطلب', exact: true }).click();
+    await page.getByRole('row', { name: /^#34 / }).getByRole('button', { name: 'تعديل الطلب', exact: true }).click();
     await expect(editMeter).toContainText('$2');
 
     await changeMeter('3');
@@ -68,4 +68,29 @@ test('closing the order or saving after restoring the original price produces no
     await dialog.getByRole('button', { name: 'حفظ وإرسال التحديث', exact: true }).click();
     await expect(dialog).toBeHidden();
     expect(await writes(page)).toEqual([]);
+});
+
+test('a stale meter price on an added line leaves the draft open and preserves the original invoice', async ({ page }) => {
+    await page.goto('/tests/browser/index.html?view=admin&tab=orders&orderEntryPreview=1');
+    await page.getByPlaceholder('بحث باسم الوكيل أو رقم الطلب...').fill('34');
+    await page.getByRole('row', { name: /^#34 / }).getByRole('button', { name: 'تعديل الطلب', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'تعديل ومراجعة الطلب المالي #34' });
+    await dialog.getByPlaceholder('بحث بكود المنتج...').fill('TEST-7');
+    await dialog.getByRole('button', { name: /فلين اختبار أمتار/ }).click();
+    await page.evaluate(() => {
+        const product = window.__fixtureDb.products.find(row => row.id === 7);
+        window.__catalogPriceRows = [{ ...product, prices: { ...product.prices, 'عادي': { pricePerMeter: 3, pricePerCarton: 30 } } }];
+        window.__fixtureDb.fetchProducts = async () => {};
+    });
+    await dialog.getByRole('button', { name: 'حفظ وإرسال التحديث', exact: true }).click();
+    await expect(page.getByText(/تغيّر تسعير أو تعبئة TEST-7/)).toBeVisible();
+    await expect(dialog).toBeVisible();
+    expect(await writes(page)).toEqual([]);
+
+    await page.evaluate(() => { delete window.__catalogPriceRows; });
+    await dialog.getByRole('button', { name: 'حفظ وإرسال التحديث', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    const [call] = await writes(page);
+    expect(call.args[2].find(line => line.productId === 1)).toMatchObject({ unitPriceCarton: 20, unitPriceMeter: 2, productMetersPerCarton: 10 });
+    expect(call.args[2].find(line => line.productId === 7)).toMatchObject({ unitPriceCarton: 27.5, unitPriceMeter: 2.75 });
 });

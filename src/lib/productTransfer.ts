@@ -1,4 +1,5 @@
 import type { Category, Product } from '../types';
+import { getFoamCartonPrice } from './pricing.ts';
 import { isPieceProduct } from './productFamilies.ts';
 
 import type { ProductFamily } from './productFamilies';
@@ -46,7 +47,7 @@ export const transferFields = (family: ProductFamily): (keyof ProductRow)[] => [
 export const getCategoryType = (categories: Category[], name: string): ProductFamily =>
     categories.find(category => category.name === name)?.type || 'STYROFOAM';
 
-const roundMoney = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+
 const nonBlank = (value: unknown) => value !== undefined && String(value).trim() !== '';
 const numberValue = (value: unknown, fallback: number, label: string, positive = false) => {
     if (!nonBlank(value)) return fallback;
@@ -96,6 +97,11 @@ export const buildImportPayload = (row: ImportedProductRow, target: Product, cat
     const vip = numberValue(adhesive ? row.vipUnit : row.vipMeter,
         adhesive ? target.prices.VIP.pricePerCarton : target.prices.VIP.pricePerMeter, 'سعر VIP');
     if (!Number.isFinite(normal * quantity) || !Number.isFinite(vip * quantity)) throw new Error('قيمة السعر أو الكمية كبيرة جداً');
+    const keepPackOnHold = target.cartonPackNeedsReview && !adhesive && quantity === target.metersPerCarton;
+    const tierPrice = (price: number, originalCartonPrice: number) => {
+        if (adhesive) return { pricePerMeter: 0, pricePerCarton: price };
+        return { pricePerMeter: price, pricePerCarton: keepPackOnHold ? originalCartonPrice : getFoamCartonPrice(price, quantity) };
+    };
     const status = nonBlank(row.isActive) ? String(row.isActive).trim() : undefined;
     if (status && !['فعال', 'متوقف'].includes(status)) throw new Error('الحالة يجب أن تكون فعال أو متوقف');
     return {
@@ -108,8 +114,8 @@ export const buildImportPayload = (row: ImportedProductRow, target: Product, cat
         meters_per_carton: quantity,
         is_active: status ? status === 'فعال' : target.isActive !== false,
         prices: {
-            'عادي': { pricePerMeter: adhesive ? 0 : normal, pricePerCarton: adhesive ? normal : roundMoney(normal * quantity) },
-            VIP: { pricePerMeter: adhesive ? 0 : vip, pricePerCarton: adhesive ? vip : roundMoney(vip * quantity) }
+            'عادي': tierPrice(normal, target.prices['عادي'].pricePerCarton),
+            VIP: tierPrice(vip, target.prices.VIP.pricePerCarton)
         }
     };
 };

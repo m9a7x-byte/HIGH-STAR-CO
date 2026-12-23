@@ -147,3 +147,35 @@ test('manual orders preserve mixed foam quantities and prices through the databa
     await sql.close();
   }
 });
+
+test('new agent orders snapshot carton rates derived from the current tier and current pack', async () => {
+  const { db, calls, user } = service();
+  user.agentDetails.type = 'عادي';
+  db.categories = [{ name: 'T', type: 'STYROFOAM' }];
+  db.products = [{ id: 41, code: 'T-01', dimensions: '15 سم', category: 'T', saleMode: 'CARTON', metersPerCarton: 24,
+    prices: { 'عادي': { pricePerMeter: 1.60, pricePerCarton: 38.28 } } }];
+  await db.createOrder('user', [{ productId: 41, qCartons: 1, qMeters: 2.5 }], 0);
+  const [line] = calls[0].payload.items;
+  assert.deepEqual([line.productMetersPerCarton, line.unitPriceMeter, line.unitPriceCarton, line.totalPrice], [24, 1.6, 38.4, 42.4]);
+  db.products[0].cartonPackNeedsReview = true;
+  await assert.rejects(() => db.createOrder('user', [{ productId: 41, qCartons: 1, qMeters: 0 }], 0), /تأكيد/);
+  assert.equal(calls.length, 1);
+  await db.createOrder('user', [{ productId: 41, qCartons: 0, qMeters: 2 }], 0);
+  assert.deepEqual([calls[1].payload.items[0].unitPriceCarton, calls[1].payload.total_amount], [0, 3.2]);
+});
+
+test('quantity edits preserve the sold pack and legacy lines without a packing snapshot', async () => {
+  const { db, calls } = service();
+  db.categories = [{ name: 'T', type: 'STYROFOAM' }];
+  db.products = [{ id: 41, code: 'SV-02', category: 'T', saleMode: 'CARTON', metersPerCarton: 32 }];
+  const original = { id: 85, productId: 41, productCode: 'SV-02', productSaleMode: 'CARTON', productMetersPerCarton: 24,
+    quantityCartons: 1, quantityMeters: 0, unitPriceCarton: 45.6, unitPriceMeter: 1.9, totalPrice: 45.6 };
+  const legacy = { ...original, id: 86 };
+  delete legacy.productMetersPerCarton;
+  db.orders = [{ id: 34, agentId: 'user', totalAmount: 91.2, paidAmount: 0, productionStatus: 'PENDING_TRANSFER',
+    items: [original, legacy], paymentHistory: [] }];
+  await db.updateOrder('user', 34, [original, legacy].map(line => ({ ...line, qCartons: 2, qMeters: 0 })), 0, 0, 'FIXED', { expectedOrder: db.orders[0] });
+  const items = calls[0].args.p_changes.items;
+  assert.deepEqual(items.map(line => [line.id, line.productMetersPerCarton, line.unitPriceCarton, line.totalPrice]),
+    [[85, 24, 45.6, 91.2], [86, undefined, 45.6, 91.2]]);
+});

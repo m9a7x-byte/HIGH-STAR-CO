@@ -39,12 +39,12 @@ test('waits for a decision and refreshes the quote if the catalog changes again'
     const review = page.getByRole('dialog', { name: 'تغيّرت أسعار الكتالوج' });
     await expect(review).toBeVisible();
     await expect(review).toContainText('$20.00');
-    await expect(review).toContainText('$23.00');
+    await expect(review).toContainText('$21.50');
     expect(await savedOrders(page)).toHaveLength(0);
 
     await changeCatalog(page, 24, 2.2);
     await review.getByRole('button', { name: 'اعتمد سعر الكتالوج واحفظ' }).click();
-    await expect(review).toContainText('$24.00');
+    await expect(review).toContainText('$22.00');
     expect(await savedOrders(page)).toHaveLength(0);
 
     await review.getByRole('button', { name: 'اعتمد سعر الكتالوج واحفظ' }).click();
@@ -52,7 +52,7 @@ test('waits for a decision and refreshes the quote if the catalog changes again'
     await expect(review).toBeHidden();
     const calls = await savedOrders(page);
     expect(calls).toHaveLength(1);
-    expect(calls[0].args[6].items[0]).toMatchObject({ unitPriceCarton: 24, unitPriceMeter: 2.2, totalPrice: 54.6 });
+    expect(calls[0].args[6].items[0]).toMatchObject({ unitPriceCarton: 22, unitPriceMeter: 2.2, totalPrice: 50.6 });
     expect(calls[0].args[6].items[0]).not.toHaveProperty('catalogPrices');
     expect(calls[0].args[6].catalogSnapshot['1'].prices['عادي']).toEqual({ pricePerCarton: 24, pricePerMeter: 2.2 });
 });
@@ -187,7 +187,7 @@ test('sets quantities before adding each product and submits the chosen units', 
     expect(calls[0].args[6].items.map(({ totalPrice }) => totalPrice)).toEqual([47, 80, 100, 120]);
 
     await page.getByPlaceholder('بحث باسم الوكيل أو رقم الطلب...').fill('39');
-    await page.getByRole('button', { name: 'معاينة الفاتورة' }).click();
+    await page.getByRole('row', { name: /^#39 / }).getByRole('button', { name: 'معاينة الفاتورة' }).click();
     await expect(page.locator('#invoice-modal tfoot')).toContainText('$347.00');
 });
 
@@ -216,7 +216,7 @@ test('downloads a paginated A4 invoice and keeps both print options usable', asy
         };
     });
     await page.getByPlaceholder('بحث باسم الوكيل أو رقم الطلب...').fill('34');
-    await page.getByRole('button', { name: 'معاينة الفاتورة' }).click();
+    await page.getByRole('row', { name: /^#34 / }).getByRole('button', { name: 'معاينة الفاتورة' }).click();
     const invoice = page.locator('#invoice-modal');
     await invoice.getByRole('button', { name: 'طباعة بدون سعر' }).click();
     await invoice.getByRole('button', { name: 'طباعة A4' }).click();
@@ -283,25 +283,25 @@ test('mixed foam units keep separate prices, quantities and shipping measurement
     expect(calls[0].args[1].map(({ qCartons, qMeters }) => [qCartons, qMeters])).toEqual([[2, 3.25], [0, 2.5], [1, 0], [4, 0]]);
     expect(calls[0].args[6].items.map(({ totalPrice, productSaleMode, productMetersPerCarton, unitPriceMeter }) =>
         [totalPrice, productSaleMode, productMetersPerCarton, unitPriceMeter])).toEqual([
-        [55.88, 'CARTON', 10, 2.4], [6.88, 'CARTON', 10, 2.75], [43.56, 'CARTON', 72, 0.61], [80, 'PIECE', 0, 0]
+        [55.80, 'CARTON', 10, 2.4], [6.88, 'CARTON', 10, 2.75], [43.92, 'CARTON', 72, 0.61], [80, 'PIECE', 0, 0]
     ]);
 
     await page.getByPlaceholder('بحث باسم الوكيل أو رقم الطلب...').fill('39');
-    await page.getByRole('button', { name: 'معاينة الفاتورة' }).click();
+    await page.getByRole('row', { name: /^#39 / }).getByRole('button', { name: 'معاينة الفاتورة' }).click();
     const invoice = page.locator('#invoice-modal');
     const row = name => invoice.locator('tbody tr').filter({ hasText: name });
     await expect(row('منتج اختبار 1')).toContainText('$2.40');
     await expect(row('منتج اختبار 1')).toContainText('سعر الكارتون');
-    await expect(row('منتج اختبار 1')).toContainText('$24.04');
+    await expect(row('منتج اختبار 1')).toContainText('$24.00');
     await expect(row('فلين اختبار أمتار')).toContainText('$2.75');
     await expect(row('فلين اختبار أمتار')).toContainText('$6.88');
     await expect(row('فلين اختبار كارتون').getByText(/سعر المتر المفرد/)).toHaveText('سعر المتر المفرد $0.61');
-    await expect(row('فلين اختبار كارتون').getByText(/سعر الكارتون/)).toHaveText('سعر الكارتون $43.56');
+    await expect(row('فلين اختبار كارتون').getByText(/سعر الكارتون/)).toHaveText('سعر الكارتون $43.92');
     await expect(row('فلين اختبار كارتون')).not.toContainText('$0.60');
     await expect(row('فلين بالقطعة')).toContainText('قطعة');
     await expect(row('فلين بالقطعة')).not.toContainText('سعر المتر المفرد');
     await expect(row('فلين بالقطعة')).not.toContainText('سعر الكارتون');
-    await expect(invoice.locator('tfoot')).toContainText('$186.32');
+    await expect(invoice.locator('tfoot')).toContainText('$186.60');
     const shipping = invoice.getByRole('region', { name: 'تقدير سيارات النقل' });
     await expect(shipping.getByText('الأمتار الإضافية', { exact: true }).locator('..')).toContainText(new Intl.NumberFormat('ar').format(5.75));
     await expect(shipping.getByText('قطع الفلين', { exact: true }).locator('..')).toContainText(new Intl.NumberFormat('ar').format(4));

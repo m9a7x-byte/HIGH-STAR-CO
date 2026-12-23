@@ -62,6 +62,14 @@ if (mobilePreview) {
     { ...db.products[0], id: 5, code: 'TEST-5', name: 'لوح فلين للعزل الحراري' }
   );
 }
+const cartonPricingTier = new URLSearchParams(location.search).get('cartonPricing');
+if (cartonPricingTier) {
+  agent.agentDetails.type = cartonPricingTier === 'vip' ? 'VIP' : 'عادي';
+  Object.assign(db.products[0], {
+    code: 'T-01', name: 'T-01', dimensions: '15 سم', metersPerCarton: 24,
+    prices: { 'عادي': { pricePerMeter: 1.6, pricePerCarton: 38.28 }, VIP: { pricePerMeter: 1.45, pricePerCarton: 34.8 } }
+  });
+}
 const item = { id: 1, productId: 1, productCode: 'TEST-1', productName: 'منتج اختبار', productDimensions: '10x10', productSaleMode: 'CARTON', productMetersPerCarton: 10, quantityCartons: 5, quantityMeters: 0, unitPriceCarton: 20, unitPriceMeter: 2, totalPrice: 100 };
 db.orders = ['PENDING_TRANSFER','WAITING','IN_PROGRESS','COMPLETED','PENDING_PAYMENT'].map((productionStatus, i) => ({ id: 34 + i, agentId: agent.id, agentName: agent.fullName, agentProvince: 'بغداد', totalAmount: i === 3 ? 11376.96 : 100, subTotalAmount: i === 3 ? 11376.96 : 100, paidAmount: 0, discountValue: 0, discountType: 'FIXED', productionStatus, paymentStatus: 'PENDING', items: [{ ...item }], paymentHistory: [], totalVolume: 0.5, createdAt: now, agentEditUnlocked: true, estimatedDays: 2, movedToProductionAt: now, hasSpecialRequest: false }));
 const shippingPreview = new URLSearchParams(location.search).get('shippingPreview');

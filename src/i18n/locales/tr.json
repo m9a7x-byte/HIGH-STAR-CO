@@ -3863,6 +3863,8 @@
                     "all":  "Tumu"
                 },
     "products_tab":  {
+                         "carton_pack_review": "Karton başına metre doğrulanana kadar yalnızca metreyle satış yapılır",
+                         "confirm_carton_pack": "Paket miktarını doğrula ve karton satışını etkinleştir",
                          "search_products":  "Ürün koduna göre ara...",
                          "category_none":  "Kategori seçin (Yok)",
                          "foam_products_badge":  "Köpük Ürünleri",

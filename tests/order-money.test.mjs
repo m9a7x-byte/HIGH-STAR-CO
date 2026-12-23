@@ -25,3 +25,10 @@ test('fixed and percentage discounts round the payable amount to cents', () => {
     assert.deepEqual(calculateOrderTotals(items, 12.5, 'PERCENT'), { subTotal: 30.03, total: 26.28 });
     assert.deepEqual(calculateOrderTotals([{ totalPrice: 0 }]), { subTotal: 0, total: 0 });
 });
+
+test('fractional meters and percentage discounts use decimal half-up rounding like numeric in PostgreSQL', () => {
+    assert.equal(calculateLineTotal(3, 3.335), 10.01);
+    assert.equal(calculateLineTotal(1, 10, 2.5, 0.402), 11.01);
+    assert.equal(calculateOrderTotals([{ totalPrice: 53.50 }], 10.0, 'PERCENT').total, 48.15);
+    assert.equal(calculateOrderTotals([{ totalPrice: 11.17 }], 50, 'PERCENT').total, 5.59);
+});

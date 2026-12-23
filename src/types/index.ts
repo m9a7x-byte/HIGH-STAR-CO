@@ -224,6 +224,7 @@ export interface Product {
   technicalSheetUrl?: string;
   category: string;
   saleMode?: ProductSaleMode;
+  cartonPackNeedsReview?: boolean;
   dimensions: string;
   imageUrl: string;
   metersPerCarton: number;
@@ -258,6 +259,7 @@ export interface OrderItem {
   specialRequestNote?: string;
   specialRequestDetails?: SpecialRequestDetails;
   priceAdjustmentNote?: string;
+  catalogPricingSource?: 'catalog';
 }
 
 export interface OrderPaymentLog {

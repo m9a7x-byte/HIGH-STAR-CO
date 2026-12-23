@@ -1,3 +1,4 @@
+import { getCatalogTierPrices, getFoamCartonPrice, needsCartonPackReview } from '../../../lib/pricing';
 import { ProductTechnicalDetails } from '../../../components/shared/ProductTechnicalDetails';
 import { ProductFamilySelector } from '../../../components/shared/ProductFamilySelector';
 import { PAINT_CATEGORY, isPieceProduct } from '../../../lib/productFamilies';
@@ -105,7 +106,9 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
     const [selectedCat, setSelectedCat] = useState('PAN');
     const [productSearch, setProductSearch] = useState('');
     const [isLoading, setIsLoading] = useState(false);
-    const [viewingProduct, setViewingProduct] = useState<Product | null>(null);
+    const [viewingProductId, setViewingProductId] = useState<Product['id'] | null>(null);
+    const viewingProduct: Product | undefined = products.find((product: Product) => product.id === viewingProductId);
+    const [packConfirmed, setPackConfirmed] = useState(false);
 
     // Controlled pricing state for the product form modal
     const [formMeterPriceNormal, setFormMeterPriceNormal] = useState<number>(0);
@@ -124,6 +127,8 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
     // Dynamic Form Type: Derived from the selected category in the modal, fallback to mainType
     const selectedCategoryObject = categories.find((c: any) => c.name === modalCategory);
     const formType = selectedCategoryObject ? selectedCategoryObject.type : mainType;
+    const packOnHold = editingProduct?.cartonPackNeedsReview === true && formType === 'STYROFOAM' && formSaleMode === 'CARTON';
+    const keepPackOnHold = packOnHold && !packConfirmed && formMetersPerCarton === editingProduct?.metersPerCarton;
     const formIsPiece = formType === 'STYROFOAM' && formSaleMode === 'PIECE';
     const formBagsPerPallet = Math.max(0, Number(formMetersPerCarton ?? 80));
     const formPalletPriceNormal = Math.round((formBagPriceNormal * formBagsPerPallet) * 100) / 100;
@@ -159,6 +164,7 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
 
     // Initialize controlled form state when editing a product or opening modal
     useEffect(() => {
+        setPackConfirmed(false);
         if (showProductModal && editingProduct) {
             setFormSaleMode(editingProduct.saleMode ?? 'CARTON');
             setFormMeterPriceNormal(editingProduct.prices[AgentType.NORMAL].pricePerMeter || 0);
@@ -181,13 +187,6 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
             setFormMetersPerCarton(80);
         }
     }, [showProductModal, formType, formMetersPerCarton]);
-
-    useEffect(() => {
-        if (viewingProduct) {
-            const stillExists = products.find((p: any) => Number(p.id) === Number(viewingProduct.id));
-            if (!stillExists) setViewingProduct(null);
-        }
-    }, [products, viewingProduct]);
 
     useEffect(() => {
         // Filter categories based on the active main type
@@ -281,10 +280,16 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
             const metersInCarton = formIsPiece ? 0 : effectiveType === 'PAINT' ? 1 : isAdh ? formBagsPerPallet : formMetersPerCarton;
             const meterPriceNormal = isAdh ? 0 : formMeterPriceNormal;
             const meterPriceVIP = isAdh ? 0 : formMeterPriceVIP;
-            const cartonPriceNormal = isAdh ? Number(formBagPriceNormal || data.priceCartonNormal || 0) : Math.round((meterPriceNormal * metersInCarton) * 100) / 100;
-            const cartonPriceVIP = isAdh ? Number(formBagPriceVIP || data.priceCartonVIP || 0) : Math.round((meterPriceVIP * metersInCarton) * 100) / 100;
+            const cartonPrice = (tier: AgentType, unitPrice: number, meterPrice: number) => {
+                if (isAdh) return unitPrice;
+                if (keepPackOnHold && editingProduct) return editingProduct.prices[tier].pricePerCarton;
+                return getFoamCartonPrice(meterPrice, metersInCarton);
+            };
+            const cartonPriceNormal = cartonPrice(AgentType.NORMAL, formBagPriceNormal, meterPriceNormal);
+            const cartonPriceVIP = cartonPrice(AgentType.VIP, formBagPriceVIP, meterPriceVIP);
 
             const payload: any = {
+                ...(packOnHold && packConfirmed ? { carton_pack_needs_review: false } : {}),
                 code: data.code as string,
                 category: modalCategory || (isAdh ? ADHESIVE_CATEGORY : 'PAN'),
                 saleMode: effectiveType === 'STYROFOAM' ? formSaleMode : 'CARTON',
@@ -294,18 +299,14 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
                 imageUrl: finalImageUrl,
                 name: effectiveType === 'PAINT' ? String(data.name || '').trim() : editingProduct?.name || null,
                 paintType: effectiveType === 'PAINT' ? String(data.paintType || '').trim() : editingProduct?.paintType || null,
-                isActive: true,
+                isActive: editingProduct?.isActive ?? true,
                 prices: {
                     [AgentType.NORMAL]: { pricePerMeter: meterPriceNormal, pricePerCarton: cartonPriceNormal },
                     [AgentType.VIP]: { pricePerMeter: meterPriceVIP, pricePerCarton: cartonPriceVIP }
                 }
             };
             if (editingProduct) {
-                await db.updateProduct(currentUser!.id, { ...editingProduct, ...payload, id: Number(editingProduct.id) });
-                // If we are currently viewing this product, update the view immediately
-                if (viewingProduct && Number(viewingProduct.id) === Number(editingProduct.id)) {
-                    setViewingProduct({ ...viewingProduct, ...payload, id: Number(editingProduct.id), imageUrl: finalImageUrl });
-                }
+                await db.updateProduct(currentUser!.id, { ...editingProduct, ...payload, id: Number(editingProduct.id) }, editingProduct);
             } else {
                 await db.createProduct(currentUser!.id, payload);
             }
@@ -350,12 +351,14 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
         ? categories.find((c: any) => c.name === viewingProduct.category)?.type || 'STYROFOAM'
         : 'STYROFOAM';
 
+    const cartonPriceLabel = (product: Product, tier: AgentType) =>
+        needsCartonPackReview(product, categories) ? t('products_tab.carton_pack_review') : `$${getCatalogTierPrices(product, tier, categories).pricePerCarton}`;
     const viewingIsPiece = viewingProductType === 'STYROFOAM' && isPieceProduct(viewingProduct ?? undefined);
     return (
         <div className="space-y-8 animate-fade-in relative">
             {viewingProduct ? (
                 <div className="space-y-6 animate-fade-in">
-                    <button onClick={() => setViewingProduct(null)} className="flex items-center gap-2 text-gray-500 hover:text-[#0e3c63] font-black transition-colors mb-2 group">
+                    <button onClick={() => setViewingProductId(null)} className="flex items-center gap-2 text-gray-500 hover:text-[#0e3c63] font-black transition-colors mb-2 group">
                         <div className="p-2 bg-white rounded-xl shadow-sm border border-gray-100 group-hover:bg-[#0e3c63] group-hover:text-white transition-all"><ArrowRight size={18} /></div>
                         {t("products_tab.back_to_catalog")}
                     </button>
@@ -420,7 +423,7 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
                                             <div className="bg-white p-3 rounded-xl shadow-sm border border-gray-100 text-gray-400 font-black text-xs">{t("products_tab.normal")}</div>
                                             <div>
                                                 <div className="flex items-baseline gap-1">
-                                                    <span className="font-black text-gray-800 font-mono text-xl">${viewingProduct.prices[AgentType.NORMAL].pricePerCarton}</span>
+                                                    <span className="font-black text-gray-800 font-mono text-xl">{cartonPriceLabel(viewingProduct, AgentType.NORMAL)}</span>
                                                     <span className="text-[10px] text-gray-400 font-bold">{viewingIsPiece ? ' / قطعة' : viewingProductType === 'PAINT' ? ' / سطلة' : viewingProductType === 'ADHESIVE' ? t('products_tab.per_bag') : t('products_tab.per_carton')}</span>
                                                 </div>
                                                 {viewingProductType === 'ADHESIVE' && (
@@ -446,7 +449,7 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
                                             <div className="bg-white/10 p-3 rounded-xl border border-white/10 text-blue-200 font-black text-xs">VIP</div>
                                             <div>
                                                 <div className="flex items-baseline gap-1">
-                                                    <span className="font-black text-white font-mono text-xl">${viewingProduct.prices[AgentType.VIP].pricePerCarton}</span>
+                                                    <span className="font-black text-white font-mono text-xl">{cartonPriceLabel(viewingProduct, AgentType.VIP)}</span>
                                                     <span className="text-[10px] text-blue-200/60 font-bold">{viewingIsPiece ? ' / قطعة' : viewingProductType === 'PAINT' ? ' / سطلة' : viewingProductType === 'ADHESIVE' ? t('products_tab.per_bag') : t('products_tab.per_carton')}</span>
                                                 </div>
                                                 {viewingProductType === 'ADHESIVE' && (
@@ -551,7 +554,7 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
                             const isAdhesive = productType === 'ADHESIVE';
                             const isPiece = productType === 'STYROFOAM' && isPieceProduct(p);
                             return (
-                            <div key={p.id} onClick={() => setViewingProduct(p)} className="group relative bg-white rounded-[3rem] p-8 border border-gray-100 shadow-sm hover:shadow-2xl hover:-translate-y-2 transition-all duration-500 cursor-pointer overflow-hidden">
+                            <div key={p.id} onClick={() => setViewingProductId(p.id)} className="group relative bg-white rounded-[3rem] p-8 border border-gray-100 shadow-sm hover:shadow-2xl hover:-translate-y-2 transition-all duration-500 cursor-pointer overflow-hidden">
                                 {canEdit && (
                                     <button onClick={(e) => { e.stopPropagation(); handleConfirmDelete(p); }} className="absolute top-6 left-6 z-40 p-4 bg-red-50 text-red-500 rounded-2xl opacity-0 group-hover:opacity-100 transform translate-y-2 group-hover:translate-y-0 transition-all hover:bg-red-500 hover:text-white"><Trash2 size={24} /></button>
                                 )}
@@ -577,8 +580,7 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
                                         <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-2">{t("products_tab.normal")}</span>
                                         <div className="space-y-1">
                                             <div className="flex items-baseline justify-center gap-0.5">
-                                                <span className="text-xs font-bold text-gray-300 align-top">$</span>
-                                                <span className="font-black text-gray-800 font-mono text-xl">{p.prices[AgentType.NORMAL].pricePerCarton}</span>
+                                                <span className="font-black text-gray-800 font-mono text-xl">{cartonPriceLabel(p, AgentType.NORMAL)}</span>
                                                 <span className="text-[10px] text-gray-400 font-bold mr-1">{isPiece ? ' / قطعة' : productType === 'PAINT' ? ' / سطلة' : isAdhesive ? t('products_tab.per_bag') : t('products_tab.per_carton')}</span>
                                             </div>
                                             {isAdhesive && (
@@ -604,8 +606,7 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
                                         <span className="text-[10px] font-black text-blue-200 uppercase tracking-widest block mb-2 relative z-10">VIP</span>
                                         <div className="space-y-1 relative z-10">
                                             <div className="flex items-baseline justify-center gap-0.5">
-                                                <span className="text-xs font-bold text-blue-300 align-top">$</span>
-                                                <span className="font-black text-white font-mono text-xl">{p.prices[AgentType.VIP].pricePerCarton}</span>
+                                                <span className="font-black text-white font-mono text-xl">{cartonPriceLabel(p, AgentType.VIP)}</span>
                                                 <span className="text-[10px] text-blue-200/60 font-bold mr-1">{isPiece ? ' / قطعة' : productType === 'PAINT' ? ' / سطلة' : isAdhesive ? t('products_tab.per_bag') : t('products_tab.per_carton')}</span>
                                             </div>
                                             {isAdhesive && (
@@ -696,7 +697,8 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
                                         {formType !== 'PAINT' && !formIsPiece && <Input
                                             type="number"
                                             required
-                                            min="0"
+                                            min={formType === 'ADHESIVE' || keepPackOnHold ? 0 : '0.000001'}
+                                            step={formType === 'ADHESIVE' ? 1 : 'any'}
                                             label={formType === 'ADHESIVE' ? 'عدد الأكياس بالباليت' : 'مجموع الأمتار بالكارتون'}
                                             name={formType === 'ADHESIVE' ? 'bagsPerPallet' : 'metersPerCarton'}
                                             value={formMetersPerCarton}
@@ -704,6 +706,10 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
                                             placeholder={formType === 'ADHESIVE' ? '80' : '0'}
                                         />}
                                     </div>
+                                    {packOnHold && <label className="flex items-center gap-2 text-sm text-amber-800">
+                                        <input type="checkbox" checked={packConfirmed} disabled={formMetersPerCarton <= 0} onChange={e => setPackConfirmed(e.target.checked)} />
+                                        {t('products_tab.confirm_carton_pack')}
+                                    </label>}
                                 </div>
 
                                 <div className="space-y-6">
@@ -733,7 +739,7 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
                                                             <label className="block text-sm font-bold text-gray-700">{t('products_tab.price_carton_label')}</label>
                                                             <div className="w-full h-[52px] bg-gray-100 border-2 border-gray-200 rounded-xl px-4 font-black font-mono text-gray-600 flex items-center gap-2 cursor-not-allowed select-none">
                                                                 <DollarSign size={16} className="text-gray-400" />
-                                                                <span className="text-lg">{(Math.round((formMeterPriceNormal * formMetersPerCarton) * 100) / 100) || 0}</span>
+                                                                <span className="text-lg">{keepPackOnHold ? t('products_tab.carton_pack_review') : getFoamCartonPrice(formMeterPriceNormal, formMetersPerCarton)}</span>
                                                                 <span className="text-[10px] text-gray-400 font-bold mr-auto">{t('products_tab.auto_calculated')}</span>
                                                             </div>
                                                         </div>
@@ -771,7 +777,7 @@ export const ProductsSubTab = ({ products, categories, orders, canEdit, onViewOr
                                                             <label className="block text-xs font-black text-blue-200 mr-1">{t('products_tab.price_carton_label')}</label>
                                                             <div className="w-full h-12 bg-white/5 border border-white/10 rounded-xl px-4 font-black font-mono text-blue-100 flex items-center gap-2 cursor-not-allowed select-none">
                                                                 <DollarSign size={16} className="text-blue-300/50" />
-                                                                <span className="text-lg">{(Math.round((formMeterPriceVIP * formMetersPerCarton) * 100) / 100) || 0}</span>
+                                                                <span className="text-lg">{keepPackOnHold ? t('products_tab.carton_pack_review') : getFoamCartonPrice(formMeterPriceVIP, formMetersPerCarton)}</span>
                                                                 <span className="text-[10px] text-blue-300/50 font-bold mr-auto">{t('products_tab.auto_calculated')}</span>
                                                             </div>
                                                         </div>

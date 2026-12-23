@@ -3862,6 +3862,8 @@
                     "all":  "الكل"
                 },
     "products_tab":  {
+                         "carton_pack_review": "البيع بالمتر فقط لحين تأكيد عدد الأمتار في الكارتون",
+                         "confirm_carton_pack": "تأكيد أن التعبئة المدخلة صحيحة وتفعيل بيع الكارتون",
                          "search_products":  "بحث بكود المنتج...",
                          "category_none":  "اختر التصنيف (لا شيء)",
                          "foam_products_badge":  "منتجات الفلين",
