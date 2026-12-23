@@ -3,7 +3,7 @@ import type { FactoryPaymentLog, FactoryTransaction } from '../types';
 const invoiceCategories = ['SUPPLIER', 'CUSTOMS', 'TRANSPORT_IN'];
 export const isSupplierDebtInvoice = (tx: FactoryTransaction) => invoiceCategories.includes(tx.category);
 export const isSupplierAccountMovement = (tx: FactoryTransaction) =>
-    ['SUPPLIER_PAYMENT', 'SUPPLIER_DEPOSIT', 'SUPPLIER_WITHDRAWAL'].includes(tx.category);
+    ['SUPPLIER_PAYMENT', 'SUPPLIER_CREDIT', 'SUPPLIER_DEPOSIT', 'SUPPLIER_WITHDRAWAL'].includes(tx.category);
 export const isSupplierLedgerMovement = (tx: FactoryTransaction) =>
     tx.supplierId != null && (isSupplierDebtInvoice(tx) || isSupplierAccountMovement(tx));
 
@@ -11,6 +11,7 @@ export const isUnifiedSupplierPaymentLog = (log: FactoryPaymentLog) =>
     log.supplierPaymentId != null || log.notes?.trim() === 'تسديد موحد';
 
 export function getUnifiedSupplierDebtAllocation(tx: FactoryTransaction) {
+    if (tx.category === 'SUPPLIER_CREDIT') return Number(tx.supplierAllocatedAmount ?? 0);
     if (tx.category !== 'SUPPLIER_PAYMENT') return 0;
     if (tx.supplierAllocatedAmount != null) return Number(tx.supplierAllocatedAmount);
     const description = (tx.notes || '').split(' | ملاحظة:')[0];
@@ -26,7 +27,9 @@ export const getSupplierDebtAmount = (tx: FactoryTransaction) => isSupplierDebtI
 export function getSupplierSettledAmount(tx: FactoryTransaction) {
     if (isSupplierDebtInvoice(tx)) return Number(tx.paidAmount || 0);
     if (tx.category === 'SUPPLIER_WITHDRAWAL') return -Number(tx.amount);
-    if (tx.category === 'SUPPLIER_PAYMENT') return Number(tx.amount) - Number(tx.supplierRetainedAmount || 0);
+    if (tx.category === 'SUPPLIER_PAYMENT' || tx.category === 'SUPPLIER_CREDIT') {
+        return Number(tx.amount) - Number(tx.supplierRetainedAmount || 0);
+    }
     return tx.category === 'SUPPLIER_DEPOSIT' ? Number(tx.amount) : 0;
 }
 

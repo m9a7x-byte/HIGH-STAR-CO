@@ -110,6 +110,7 @@ export const SafeTab = () => {
         const factoryTxs = db.getFactoryTransactions();
 
         factoryTxs.forEach(tx => {
+            if (tx.category === 'SUPPLIER_CREDIT') return;
             // Explicitly handle SAFE categories to ensure they appear
             const isSafeTx = ['SAFE_WITHDRAWAL', 'SAFE_DEPOSIT'].includes(tx.category);
             const isSupplierSafeTx = ['SUPPLIER_PAYMENT', 'SUPPLIER_DEPOSIT', 'SUPPLIER_WITHDRAWAL'].includes(tx.category);

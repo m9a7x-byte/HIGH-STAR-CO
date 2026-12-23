@@ -199,6 +199,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
     }, [supplierSummary.net]);
 
     const getMaterialDisplay = (tx: FactoryTransaction) => {
+        if (tx.category === 'SUPPLIER_CREDIT') return tx.notes || 'تسوية حساب المورد';
         if (tx.category === 'SUPPLIER_PAYMENT') return tx.notes || 'تسديد مورد';
         if (tx.category === 'SUPPLIER_DEPOSIT') return tx.notes || 'إيداع رصيد مورد';
         if (tx.category === 'SUPPLIER_WITHDRAWAL') return tx.notes || 'سحب رصيد مورد';
@@ -215,7 +216,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
             return { name: latestPayment.addedBy, label: 'آخر تسديد' };
         }
 
-        if (tx.category === 'SUPPLIER_PAYMENT' || tx.category === 'SUPPLIER_DEPOSIT' || tx.category === 'SUPPLIER_WITHDRAWAL') {
+        if (isSupplierAccountMovement(tx)) {
             return { name: tx.withdrawnBy || 'نظام المصنع', label: 'منفذ الحركة' };
         }
 
@@ -428,7 +429,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                                     const isDebtOnly = debtAmount > 0 && paidAmount === 0;
                                     const mayChangeInvoice = !tx.isLocked || isAdmin;
                                     const canEditFinance = isDebtInvoice && mayChangeInvoice && hasPerm('EDIT_FACTORY_LOG');
-                                    const canDelete = isDebtInvoice ? mayChangeInvoice && hasPerm('DELETE_FACTORY_LOG') : hasPerm('DELETE_FACTORY_SUP');
+                                    const canDelete = isDebtInvoice ? mayChangeInvoice && hasPerm('DELETE_FACTORY_LOG') : tx.category !== 'SUPPLIER_CREDIT' && hasPerm('DELETE_FACTORY_SUP');
                                     const movementUser = getMovementUser(tx);
                                     return (
                                         <tr key={tx.id} className="hover:bg-blue-50/20 transition-all group">
@@ -448,7 +449,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                                             <td className="p-6 text-center">
                                                 {isAccountBalanceMovement ? (
                                                     <div className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-blue-50 text-blue-600 rounded-xl border border-blue-100 font-black text-[10px] shadow-sm">
-                                                        <Wallet size={12} /> حركة رصيد
+                                                        <Wallet size={12} /> {tx.category === 'SUPPLIER_CREDIT' ? 'تسوية غير نقدية' : 'حركة رصيد'}
                                                     </div>
                                                 ) : (isFullyPaid || isPaidOnly) ? (
                                                     <div className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-emerald-50 text-emerald-600 rounded-xl border border-emerald-100 font-black text-[10px] shadow-sm">
@@ -481,7 +482,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                                                     <button
                                                         disabled={!canDelete} onClick={() => handleOpenDeleteTx(tx)}
                                                         className="p-2.5 bg-white text-red-500 border border-gray-200 rounded-xl hover:bg-red-500 hover:text-white transition-all shadow-sm"
-                                                        title="حذف الحركة"
+                                                        title={tx.category === 'SUPPLIER_CREDIT' ? 'تسوية غير نقدية محفوظة في سجل المورد' : 'حذف الحركة'}
                                                     >
                                                         <Trash2 size={18} />
                                                     </button>

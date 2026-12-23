@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 
@@ -31,6 +31,12 @@ test('supplier ledger operations on PostgreSQL', async t => {
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO authenticated;
     `);
     await db.exec(migration);
+    const migrationsDir = new URL('../supabase/migrations/', import.meta.url);
+    for (const name of ['supplier_noncash_credit_category', 'supplier_noncash_credit_releases']) {
+      const matches = readdirSync(migrationsDir).filter(file => file.endsWith('_' + name + '.sql'));
+      assert.equal(matches.length,1);
+      await db.exec(readFileSync(new URL(matches[0],migrationsDir),'utf8'));
+    }
     await db.exec('SET ROLE authenticated');
     const seed = async (category, amount, paid = 0, history = [], notes = '') => {
       const [row] = await rows(`INSERT INTO factory_transactions(category,amount,paid_amount,payment_history,supplier_id,notes)
@@ -55,6 +61,32 @@ test('supplier ledger operations on PostgreSQL', async t => {
     };
 
     for (const mode of ['RETURN_TO_SUPPLIER','KEEP_AMOUNT']) {
+      await t.test('verified noncash supplier allocation: ' + mode, async () => {
+        await clean();
+        await db.exec('RESET ROLE');
+        const [credit] = await rows(`INSERT INTO factory_transactions(category,supplier_id,is_locked,amount,supplier_allocated_amount,notes)
+          VALUES('SUPPLIER_CREDIT',1,true,50,50,'تسوية حساب مورد') RETURNING id`);
+        const history = [{notes:'تسديد موحد',amount:50,supplierPaymentId:String(credit.id)}];
+        const invoice = await seed('CUSTOMS',100,50,history);
+        await db.exec('SET ROLE authenticated');
+        await assert.rejects(remove(credit.id,mode),/قيد تسوية/);
+        await assert.rejects(rows('DELETE FROM factory_transactions WHERE id=$1',[credit.id]),/قيد تسوية/);
+        await assert.rejects(rows('UPDATE factory_transactions SET supplier_allocated_amount=0 WHERE id=$1',[credit.id]),/قيد تسوية/);
+        await assert.rejects(rows('UPDATE factory_transactions SET payment_history=$2 WHERE id=$1',[invoice,[]]),/ربط تسوية/);
+        await assert.rejects(seed('CUSTOMS',100,50,history),/ربط تسوية/);
+        await assert.rejects(rows('UPDATE factory_transactions SET paid_amount=0 WHERE id=$1',[invoice]),/ربط تسوية/);
+        const snapshot = await state(invoice);
+        await remove(invoice,mode,snapshot);
+        await remove(invoice,mode,snapshot);
+        const retained = mode==='KEEP_AMOUNT' ? 50 : 0;
+        const source = await state(credit.id);
+        assert.equal(source.allocated,0);
+        assert.equal(source.retained,retained);
+        assert.ok(source.notes.endsWith('$'+(50-retained)));
+        assert.equal((await rows('SELECT count(*)::int as count FROM factory_transactions'))[0].count,1);
+      });
+    }
+    for (const mode of ['RETURN_TO_SUPPLIER','KEEP_AMOUNT']) {
       await t.test('legacy $2,561 advance with ' + mode, async () => {
         await clean();
         const id = await seed('SUPPLIER_PAYMENT',2561,0,[],'تسديد مورد موحد $2,561 - لا توجد حركات دين مفتوحة | رصيد مقدم: $2,561 | توزيع دين: $0');
@@ -66,6 +98,22 @@ test('supplier ledger operations on PostgreSQL', async t => {
         assert.equal((await rows('SELECT count(*)::integer AS n FROM audit_logs'))[0].n,1);
       });
     }
+    await t.test('mixed noncash and direct paid amounts retain only the original cash outflow',async () => {
+      await clean();
+      await db.exec('RESET ROLE');
+      const [credit] = await rows(`INSERT INTO factory_transactions(category,supplier_id,is_locked,amount,supplier_allocated_amount)
+        VALUES('SUPPLIER_CREDIT',1,true,200,120) RETURNING id`);
+      const history = [
+        {notes:'تسديد موحد',amount:120,supplierPaymentId:String(credit.id)},
+        {amount:30,date:'2026-01-15T10:00:00Z',addedBy:'cashier'}
+      ];
+      const invoice = await seed('SUPPLIER',300,150,history);
+      await db.exec('SET ROLE authenticated');
+      await remove(invoice,'RETURN_TO_SUPPLIER');
+      assert.equal((await state(credit.id)).allocated,0);
+      assert.deepEqual(await rows("SELECT amount::float,withdrawn_by FROM factory_transactions WHERE category='SUPPLIER_PAYMENT'"),
+        [{amount:30,withdrawn_by:'cashier'}]);
+    });
     await t.test('FIFO payment across customs and logistics, replay after cancellation, withdrawals and history guard', async () => {
       await clean();
       const a = await seed('CUSTOMS',100,20);

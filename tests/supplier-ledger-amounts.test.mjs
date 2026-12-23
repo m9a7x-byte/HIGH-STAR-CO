@@ -19,6 +19,23 @@ test('older fractional allocations exclude user notes, and structured amounts ta
     assert.equal(getSupplierNetAmount({ ...receipt, notes: 'ملاحظة: توزيع دين: $10' }), 110.50);
 });
 
+test('removing a settled invoice releases noncash supplier credit for the next purchase', () => {
+    const credit = { category: 'SUPPLIER_CREDIT', supplierId: 1, amount: 1500, supplierAllocatedAmount: 1000 };
+    const invoice = {
+        category: 'CUSTOMS', supplierId: 1, amount: 1000, paidAmount: 1000,
+        paymentHistory: [{ supplierPaymentId: '7', amount: 1000, notes: 'تسديد موحد' }]
+    };
+    const purchase = { category: 'SUPPLIER', supplierId: 1, amount: 1750, paidAmount: 0 };
+    assert.equal(isSupplierLedgerMovement(credit), true);
+    assert.equal(getSupplierSettledAmount(credit), 1500);
+    assert.deepEqual(getSupplierInvoiceCashPayments(invoice), []);
+    assert.equal(getSupplierNetAmount(invoice) + getSupplierNetAmount(credit), 500);
+    const released = { ...credit, supplierAllocatedAmount: 0 };
+    assert.equal(getSupplierNetAmount(released), 1500);
+    assert.equal(getSupplierNetAmount(released) + getSupplierNetAmount(purchase), -250);
+    assert.equal(getSupplierNetAmount({ ...released, supplierRetainedAmount: 1000 }), 500);
+});
+
 test('inbound invoice payments remain dated and the safe counts distributed cash only through its receipt', () => {
     const invoice = {
         category: 'TRANSPORT_IN', supplierId: 8, amount: 300, paidAmount: 150,

@@ -328,6 +328,7 @@ export type FactoryCategory =
   | 'SAFE_WITHDRAWAL'
   | 'SAFE_DEPOSIT'
   | 'SUPPLIER_PAYMENT'
+  | 'SUPPLIER_CREDIT'
   | 'SUPPLIER_DEPOSIT'
   | 'SUPPLIER_WITHDRAWAL';
 
@@ -342,7 +343,7 @@ export interface Supplier {
   createdAt: string;
 }
 
-export type SupplierTransactionType = 'DEBT' | 'PAYMENT' | 'DEPOSIT' | 'WITHDRAWAL';
+export type SupplierTransactionType = 'DEBT' | 'PAYMENT' | 'DEPOSIT' | 'WITHDRAWAL' | 'CREDIT';
 
 export interface SupplierTransaction {
   id: number | string;

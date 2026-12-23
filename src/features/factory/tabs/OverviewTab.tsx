@@ -59,6 +59,7 @@ export const OverviewTab = ({ refreshTrigger }: { refreshTrigger: number }) => {
         'INVENTORY': t('factory_overview.cat_inventory'),
         'CUSTOMS': t('factory_overview.cat_customs'),
         'SUPPLIER': t('factory_overview.cat_supplier'),
+        'SUPPLIER_CREDIT': 'تسوية مورد غير نقدية',
         'SAFE_WITHDRAWAL': t('factory_overview.cat_safe_withdrawal'),
         'SAFE_DEPOSIT': t('factory_overview.cat_safe_deposit'),
     };

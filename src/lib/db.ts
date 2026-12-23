@@ -93,6 +93,7 @@ class SupabaseService {
     return txs.map(tx => {
         let type: import('../types').SupplierTransactionType = 'DEBT';
         if (tx.category === 'SUPPLIER_PAYMENT') type = 'PAYMENT';
+        else if (tx.category === 'SUPPLIER_CREDIT') type = 'CREDIT';
         else if (tx.category === 'SUPPLIER_DEPOSIT') type = 'DEPOSIT';
         else if (tx.category === 'SUPPLIER_WITHDRAWAL') type = 'WITHDRAWAL';
 
@@ -117,6 +118,7 @@ class SupabaseService {
   }
 
   async addSupplierTransaction(userId: string, data: any) {
+    if (data.type === 'CREDIT') throw new Error('التسوية غير النقدية موثقة في سجل المورد');
     let category = 'RAW_MATERIALS';
     let transactionType = 'OUT';
     
