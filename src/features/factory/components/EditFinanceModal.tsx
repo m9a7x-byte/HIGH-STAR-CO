@@ -26,50 +26,27 @@ export const EditFinanceModal = ({ isOpen, transaction, onClose, onSuccess }: an
         if (isSubmitting || isPaid) return;
 
         const addedValue = Number(newPaidAmount);
-        if (isNaN(addedValue) || addedValue <= 0) { toast.error(t('batch4.k588')); return; }
+        if (!Number.isFinite(addedValue) || addedValue <= 0) { toast.error(t('batch4.k588')); return; }
         if (addedValue > remaining) { toast.error(t('batch4.k589')); return; }
 
         setIsSubmitting(true);
         try {
             const tx = db.factoryTransactions.find(t => t.id === transaction.id);
-            if (tx) {
-                const currentPaid = tx.paidAmount || 0;
-                const newPaidTotal = currentPaid + addedValue;
+            if (!tx) throw new Error('تعذر العثور على الفاتورة');
+            const newPaidTotal = Number(tx.paidAmount || 0) + addedValue;
+            if (newPaidTotal > tx.amount) throw new Error('المبلغ يتجاوز المتبقي على الفاتورة');
+            const newLog: FactoryPaymentLog = {
+                id: Date.now(), amount: addedValue, date: new Date().toISOString(),
+                addedBy: currentUser?.fullName || 'موظف غير معروف'
+            };
+            const updatedHistory = [...(tx.paymentHistory || []), newLog];
+            await db.updateFactoryTransaction(currentUser!.id, tx.id, {
+                paidAmount: newPaidTotal, paymentHistory: updatedHistory, payment_history: updatedHistory
+            }, true, tx);
 
-                const newLog: FactoryPaymentLog = {
-                    id: Date.now(),
-                    amount: addedValue,
-                    date: new Date().toISOString(),
-                    addedBy: currentUser?.fullName || 'موظف غير معروف'
-                };
-
-                const updatedHistory = [...(tx.paymentHistory || []), newLog];
-
-                // Optimistic Local Update (Visual)
-                tx.paidAmount = newPaidTotal;
-                tx.paymentHistory = updatedHistory;
-
-                // Send to DB
-                await db.updateFactoryTransaction(currentUser!.id, transaction.id, {
-                    paidAmount: newPaidTotal,
-                    payment_history: updatedHistory // Pass this to update logic
-                });
-
-                // Update Supplier Balance if applicable
-                if (tx.supplierId) {
-                    const supplier = db.suppliers.find(s => s.id === tx.supplierId);
-                    if (supplier) {
-                        // Optimistic Supplier Update
-                        db.updateSupplier(currentUser!.id, supplier.id, {
-                            currentBalance: supplier.currentBalance + addedValue
-                        });
-                    }
-                }
-
-                toast.success(t('batch4.k590'));
-                setNewPaidAmount('');
-                onSuccess();
-            }
+            toast.success(t('batch4.k590'));
+            setNewPaidAmount('');
+            onSuccess();
         } catch (err: any) {
             toast.error(err.message || 'فشل حفظ الدفعة');
         } finally {

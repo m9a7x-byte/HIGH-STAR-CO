@@ -356,6 +356,7 @@ export interface SupplierTransaction {
 
 export interface FactoryPaymentLog {
   id: number;
+  supplierPaymentId?: string;
   amount: number;
   date: string;
   addedBy: string;
@@ -364,6 +365,8 @@ export interface FactoryPaymentLog {
 
 export interface FactoryTransaction {
   id: number | string;
+  supplierAllocatedAmount?: number | null;
+  supplierRetainedAmount?: number;
   category: FactoryCategory;
   date: string;
   amount: number;

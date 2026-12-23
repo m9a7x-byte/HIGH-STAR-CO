@@ -8,6 +8,9 @@ import { db } from '../../../lib/db';
 import { FactoryCategory, Supplier, FactoryTransaction, UserRole } from '../../../types';
 
 import { formatDate } from '../../../lib/dateUtils';
+import { logisticsDay } from '../../../lib/logisticsDates';
+import { isSupplierDebtInvoice } from '../../../lib/supplierLedger';
+import { SupplierMovementDeleteDialog, type DeleteTxMode } from '../components/SupplierMovementDeleteDialog';
 import { PaginationControl } from '../../../components/shared/PaginationControl';
 import { UserSelector } from '../../../components/shared/UserSelector';
 import { materialLabels } from '../components/SharedFactoryComponents';
@@ -26,7 +29,7 @@ export const LogisticsTab = ({ refreshTrigger, onOpenModal }: LogisticsTabProps)
     const { t } = useTranslation();
     const { user } = useAuth();
     const toast = useToast();
-    const isAdmin = user?.role === UserRole.ADMIN;
+    const isAdmin = user?.role === UserRole.ADMIN || user?.role === UserRole.SUPER_ADMIN;
     const provinceDisplay = (val: string) => {
         const key = 'provinces.' + val;
         const translated = t(key);
@@ -45,8 +48,8 @@ export const LogisticsTab = ({ refreshTrigger, onOpenModal }: LogisticsTabProps)
     const [fromDate, setFromDate] = useState('');
     const [toDate, setToDate] = useState('');
     const [searchTerm, setSearchTerm] = useState('');
-    const [selectedAgentId, setSelectedAgentId] = useState<'ALL' | number>('ALL');
-    const [statusFilter, setStatusFilter] = useState<'ALL' | 'PAID' | 'DEBT'>('ALL');
+    const [selectedAgentId, setSelectedAgentId] = useState<string | number>('ALL');
+    const [busy, setBusy] = useState(false);
     const [page, setPage] = useState(0);
     const [rowsPerPage, setRowsPerPage] = useState(10);
 
@@ -56,29 +59,34 @@ export const LogisticsTab = ({ refreshTrigger, onOpenModal }: LogisticsTabProps)
         type: 'DELETE'
     });
 
-    const agents = useMemo(() => db.users.filter(u => u.role === UserRole.AGENT), []);
+    const agents = db.users.filter(u => u.role === UserRole.AGENT);
 
     useEffect(() => {
         setSearchTerm('');
         setSelectedAgentId('ALL');
-        setStatusFilter('ALL');
         setPage(0);
     }, [activeView]);
 
-    const handleExecuteAction = () => {
-        if (actionModal.tx && user) {
-            try {
-                if (actionModal.type === 'DELETE') {
-                    db.deleteFactoryTransaction(user.id, actionModal.tx.id);
-                    toast.success(t('logistics.log_del_ok'));
-                } else {
-                    db.lockFactoryTransaction(user.id, actionModal.tx.id);
-                    toast.success(t('logistics.log_lock_ok'));
-                }
-                setActionModal({ isOpen: false, tx: null, type: 'DELETE' });
-            } catch (err: any) {
-                toast.error(t('logistics.log_action_fail'), err.message);
+    const closeAction = () => setActionModal({ isOpen: false, tx: null, type: 'DELETE' });
+    const linkedInvoice = actionModal.type === 'DELETE' && actionModal.tx?.supplierId != null &&
+        isSupplierDebtInvoice(actionModal.tx) ? actionModal.tx : null;
+    const handleExecuteAction = async (mode?: DeleteTxMode) => {
+        if (busy || !actionModal.tx || !user || (linkedInvoice && !mode)) return;
+        setBusy(true);
+        try {
+            if (actionModal.type === 'LOCK') {
+                await db.lockFactoryTransaction(user.id, actionModal.tx.id, true);
+                toast.success(t('logistics.log_lock_ok'));
+            } else {
+                if (linkedInvoice && mode) await db.removeSupplierMovement(user.id, linkedInvoice, mode);
+                else await db.deleteFactoryTransaction(user.id, actionModal.tx.id, true, actionModal.tx.supplierId == null ? actionModal.tx : undefined);
+                toast.success(t('logistics.log_del_ok'));
             }
+            closeAction();
+        } catch (err: any) {
+            toast.error(t('logistics.log_action_fail'), err.message);
+        } finally {
+            setBusy(false);
         }
     };
 
@@ -91,13 +99,13 @@ export const LogisticsTab = ({ refreshTrigger, onOpenModal }: LogisticsTabProps)
 
             if (!isInCategory) return false;
 
-            const txDate = new Date(tx.date).setHours(0, 0, 0, 0);
-            const start = fromDate ? new Date(fromDate).setHours(0, 0, 0, 0) : 0;
-            const end = toDate ? new Date(toDate).setHours(23, 59, 59, 999) : Infinity;
-            if (txDate < start || txDate > end) return false;
+            if (fromDate || toDate) {
+                const txDate = logisticsDay(tx.date);
+                if ((fromDate && txDate < fromDate) || (toDate && txDate > toDate)) return false;
+            }
 
             if (activeView === 'FROM_FACTORY' && selectedAgentId !== 'ALL') {
-                if (tx.agentId !== selectedAgentId) return false;
+                if (String(tx.agentId) !== String(selectedAgentId)) return false;
             }
 
             const searchLower = searchTerm.toLowerCase();
@@ -116,20 +124,18 @@ export const LogisticsTab = ({ refreshTrigger, onOpenModal }: LogisticsTabProps)
                 (tx.notes || '').toLowerCase().includes(searchLower)
             );
         });
-    }, [activeView, fromDate, toDate, searchTerm, selectedAgentId, refreshTrigger]);
+    }, [activeView, fromDate, toDate, searchTerm, selectedAgentId, refreshTrigger, t]);
 
     const summaryStats = useMemo(() => {
         const totalAmount = baseFilteredTxs.reduce((s, tx) => s + tx.amount, 0);
         return { total: { count: baseFilteredTxs.length, amount: totalAmount } };
     }, [baseFilteredTxs]);
 
-    const finalFilteredTxs = useMemo(() => {
-        return baseFilteredTxs;
-    }, [baseFilteredTxs]);
+    const visiblePage = Math.min(page, Math.max(0, Math.ceil(baseFilteredTxs.length / rowsPerPage) - 1));
+    const currentTxs = baseFilteredTxs.slice(visiblePage * rowsPerPage, (visiblePage + 1) * rowsPerPage);
 
-    const currentTxs = useMemo(() => finalFilteredTxs.slice(page * rowsPerPage, (page + 1) * rowsPerPage), [finalFilteredTxs, page, rowsPerPage]);
-
-    const hasPerm = (p: string) => user?.permissions?.includes(p as any);
+    const hasPerm = (p: 'ADD_FACTORY_LOG' | 'EDIT_FACTORY_LOG' | 'DELETE_FACTORY_LOG' | 'LOCK_FACTORY_LOG') =>
+        (isAdmin || user?.role === UserRole.SUPERVISOR) && user?.permissions?.includes(p);
 
     return (
         <div className="space-y-6 animate-fade-in">
@@ -163,8 +169,8 @@ export const LogisticsTab = ({ refreshTrigger, onOpenModal }: LogisticsTabProps)
                     <div className="relative flex-1"><input className="w-full h-[54px] pl-11 pr-11 bg-gray-50 border border-gray-100 rounded-2xl focus:border-[#0e3c63] outline-none text-sm font-bold shadow-inner" placeholder={t('logistics.log_search')} value={searchTerm} onChange={e => { setSearchTerm(e.target.value); setPage(0); }} /><Search className="absolute right-4 top-[18px] text-gray-400" size={18} /></div>
                 </div>
                 <div className="flex items-center gap-2">
-                    <DateRangePicker from={fromDate} to={toDate} onChangeFrom={setFromDate} onChangeTo={setToDate} />
-                    <button onClick={() => { setFromDate(''); setToDate(''); setStatusFilter('ALL'); }} className="p-3 bg-blue-50 text-[#0e3c63] rounded-2xl hover:bg-blue-100 border border-blue-100 transition-all"><RotateCcw size={20} /></button>
+                    <DateRangePicker from={fromDate} to={toDate} onChangeFrom={value => { setFromDate(value); setPage(0); }} onChangeTo={value => { setToDate(value); setPage(0); }} />
+                    <button onClick={() => { setFromDate(''); setToDate(''); setSearchTerm(''); setSelectedAgentId('ALL'); setPage(0); }} className="p-3 bg-blue-50 text-[#0e3c63] rounded-2xl hover:bg-blue-100 border border-blue-100 transition-all"><RotateCcw size={20} /></button>
                 </div>
             </div>
 
@@ -191,14 +197,13 @@ export const LogisticsTab = ({ refreshTrigger, onOpenModal }: LogisticsTabProps)
                                 <tr><td colSpan={8} className="p-32 text-center text-gray-400 font-black italic opacity-30 flex flex-col items-center gap-4"><HistoryIcon size={64} /><p className="text-xl">{t('logistics.log_no_records')}</p></td></tr>
                             ) : currentTxs.map((tx, idx) => {
                                 const isLocked = tx.isLocked;
-                                const isFullyPaid = tx.amount === (tx.paidAmount || 0);
                                 const canEditTx = hasPerm('EDIT_FACTORY_LOG') && (!isLocked || isAdmin);
                                 const canDeleteTx = hasPerm('DELETE_FACTORY_LOG') && (!isLocked || isAdmin);
                                 const canLockTx = hasPerm('LOCK_FACTORY_LOG') && !isLocked;
 
                                 return (
                                     <tr key={tx.id} className="hover:bg-blue-50/20 transition-all group">
-                                        <td className="p-6 pr-10 text-center font-mono font-black text-gray-400">#{idx + 1}</td>
+                                        <td className="p-6 pr-10 text-center font-mono font-black text-gray-400">#{visiblePage * rowsPerPage + idx + 1}</td>
                                         <td className="p-6 text-center">
                                             <span className="inline-flex items-center justify-center px-3 py-1.5 rounded-xl bg-blue-50 text-[#0e3c63] border border-blue-100 font-mono font-black text-[11px]">
                                                 INV #{(Number(tx.id) % 10000).toString().padStart(4, '0')}
@@ -248,22 +253,22 @@ export const LogisticsTab = ({ refreshTrigger, onOpenModal }: LogisticsTabProps)
                                                 );
                                             })()}
                                         </td>
-                                        <td className="p-6 text-center"><div className="flex items-center justify-center gap-2">{canEditTx && (<button onClick={() => onOpenModal(tx.category, { tx: tx })} className="p-2.5 bg-white text-blue-600 border border-gray-200 rounded-xl hover:bg-blue-50 shadow-sm"><Edit3 size={18} /></button>)}{canLockTx && (<button onClick={() => setActionModal({ isOpen: true, tx: tx, type: 'LOCK' })} className="p-2.5 bg-white text-amber-600 border border-gray-200 rounded-xl hover:bg-amber-600 hover:text-white shadow-sm"><Lock size={18} /></button>)}{canDeleteTx && (<button onClick={() => setActionModal({ isOpen: true, tx: tx, type: 'DELETE' })} className="p-2.5 bg-white text-red-500 border border-gray-200 rounded-xl hover:bg-red-500 hover:text-white shadow-sm"><Trash2 size={18} /></button>)}{isLocked && !isAdmin && (<div className="p-2.5 bg-gray-50 text-gray-300 border border-gray-100 rounded-xl"><Lock size={18} /></div>)}</div></td>
+                                        <td className="p-6 text-center"><div className="flex items-center justify-center gap-2">{canEditTx && (<button aria-label={t('common.edit')} onClick={() => onOpenModal(tx.category, { tx: tx })} className="p-2.5 bg-white text-blue-600 border border-gray-200 rounded-xl hover:bg-blue-50 shadow-sm"><Edit3 size={18} /></button>)}{canLockTx && (<button aria-label={t('logistics.log_confirm_lock')} onClick={() => setActionModal({ isOpen: true, tx: tx, type: 'LOCK' })} className="p-2.5 bg-white text-amber-600 border border-gray-200 rounded-xl hover:bg-amber-600 hover:text-white shadow-sm"><Lock size={18} /></button>)}{canDeleteTx && (<button aria-label={t('common.delete')} onClick={() => setActionModal({ isOpen: true, tx: tx, type: 'DELETE' })} className="p-2.5 bg-white text-red-500 border border-gray-200 rounded-xl hover:bg-red-500 hover:text-white shadow-sm"><Trash2 size={18} /></button>)}{isLocked && !isAdmin && (<div className="p-2.5 bg-gray-50 text-gray-300 border border-gray-100 rounded-xl"><Lock size={18} /></div>)}</div></td>
                                     </tr>
                                 );
                             })}
                         </tbody>
                     </table>
                 </div >
-                <PaginationControl page={page} rowsPerPage={rowsPerPage} setPage={setPage} setRowsPerPage={setRowsPerPage} totalItems={finalFilteredTxs.length} />
+                <PaginationControl page={visiblePage} rowsPerPage={rowsPerPage} setPage={setPage} setRowsPerPage={setRowsPerPage} totalItems={baseFilteredTxs.length} />
             </Card >
 
             {
-                actionModal.isOpen && actionModal.tx && (
+                linkedInvoice ? <SupplierMovementDeleteDialog transaction={linkedInvoice} busy={busy} onConfirm={handleExecuteAction} onCancel={closeAction} /> : actionModal.isOpen && actionModal.tx && (
                     <div className="fixed inset-0 bg-[#0e3c63]/70 backdrop-blur-md z-[1000] flex items-center justify-center p-4 animate-fade-in">
                         <div className="bg-white rounded-[3rem] w-full max-w-lg shadow-2xl overflow-hidden border border-white/20">
                             <div className={`p-10 text-white text-center relative overflow-hidden bg-gradient-to-br ${actionModal.type === 'LOCK' ? 'from-amber-500 to-orange-700' : 'from-red-600 to-red-800'}`}><div className="absolute top-0 left-0 w-full h-full opacity-20" style={{ backgroundImage: `url(${carbonFibre})` }}></div><div className="relative z-10"><div className="w-20 h-20 bg-white/20 rounded-3xl flex items-center justify-center mx-auto mb-6 shadow-xl backdrop-blur-md border border-white/20">{actionModal.type === 'LOCK' ? <Lock size={42} className="text-white animate-pulse" /> : <AlertOctagon size={42} className="text-white" />}</div><h3 className="text-2xl font-black mb-2">{actionModal.type === 'LOCK' ? t('logistics.log_confirm_lock') : t('logistics.log_confirm_del')}</h3><p className="text-white/80 text-sm font-bold opacity-80">{actionModal.type === 'LOCK' ? t('logistics.log_lock_warn') : t('logistics.log_del_warn')}</p></div></div>
-                            <div className="p-8 space-y-6"><div className="bg-gray-50 rounded-3xl p-6 border border-gray-100 space-y-4 text-right"><p className="font-black text-gray-800 text-lg">{actionModal.tx.supplierName || actionModal.tx.brokerName || t('logistics.log_outbound_ship')}</p><p className="font-mono font-black text-[#0e3c63] text-xl">${actionModal.tx.amount.toLocaleString()}</p></div><div className="flex flex-col gap-3"><Button onClick={handleExecuteAction} className={`w-full h-16 text-white rounded-2xl font-black text-lg shadow-xl active:scale-95 flex items-center justify-center gap-3 transition-all ${actionModal.type === 'LOCK' ? 'bg-orange-600 hover:bg-orange-700' : 'bg-red-600 hover:bg-red-700'}`}>{actionModal.type === 'LOCK' ? <Lock size={24} /> : <Trash2 size={24} />} نعم، تنفيذ الإجراء</Button><button onClick={() => setActionModal({ isOpen: false, tx: null, type: 'DELETE' })} className="w-full h-14 bg-gray-50 text-gray-500 hover:bg-gray-100 rounded-2xl font-black text-sm transition-all border border-gray-200">{t('logistics.log_cancel')}</button></div></div>
+                            <div className="p-8 space-y-6"><div className="bg-gray-50 rounded-3xl p-6 border border-gray-100 space-y-4 text-right"><p className="font-black text-gray-800 text-lg">{actionModal.tx.supplierName || actionModal.tx.brokerName || t('logistics.log_outbound_ship')}</p><p className="font-mono font-black text-[#0e3c63] text-xl">${actionModal.tx.amount.toLocaleString()}</p></div><div className="flex flex-col gap-3"><Button disabled={busy} onClick={() => handleExecuteAction()} className={`w-full h-16 text-white rounded-2xl font-black text-lg shadow-xl active:scale-95 flex items-center justify-center gap-3 transition-all ${actionModal.type === 'LOCK' ? 'bg-orange-600 hover:bg-orange-700' : 'bg-red-600 hover:bg-red-700'}`}>{actionModal.type === 'LOCK' ? <Lock size={24} /> : <Trash2 size={24} />} نعم، تنفيذ الإجراء</Button><button disabled={busy} onClick={closeAction} className="w-full h-14 bg-gray-50 text-gray-500 hover:bg-gray-100 rounded-2xl font-black text-sm transition-all border border-gray-200">{t('logistics.log_cancel')}</button></div></div>
                         </div>
                     </div>
                 )

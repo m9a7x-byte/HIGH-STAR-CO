@@ -1,12 +1,17 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Users, Plus, Search, MapPin, Phone, CreditCard, ExternalLink, History as HistoryIcon, AlertCircle, TrendingDown, Wallet, ArrowLeft, X, Save, Box, Globe, ShieldCheck, Lock, PackageSearch, Trash2, Edit3, Filter, Banknote, Trash, AlertOctagon, RefreshCcw, XCircle, Info, Truck, FileText, ArrowUpRight, ArrowDownLeft } from 'lucide-react';
+import { Users, Plus, Search, MapPin, Phone, ExternalLink, History as HistoryIcon, AlertCircle, TrendingDown, Wallet, ArrowLeft, Box, ShieldCheck, Trash2, Edit3, Trash, AlertOctagon, XCircle, ArrowUpRight } from 'lucide-react';
+import { logisticsDay } from '../../../lib/logisticsDates';
 import { formatDate } from '../../../lib/dateUtils';
 import { Card, Badge, Button, Input, DateRangePicker } from '../../../components/ui';
 import { PhoneInput } from '../../../components/ui/PhoneInput';
 
+import { SupplierMovementDeleteDialog, type DeleteTxMode } from '../components/SupplierMovementDeleteDialog';
+import { isSupplierLedgerMovement, isSupplierDebtInvoice, isSupplierAccountMovement, getSupplierStandaloneInvoicePaidAmount,
+    getSupplierBilledDebtAmount, getSupplierDebtAmount, getSupplierSettledAmount, getSupplierNetAmount } from '../../../lib/supplierLedger';
+import type { PermissionKey } from '../../../lib/permissions';
 import { db } from '../../../lib/db';
-import { Supplier, FactoryTransaction, FactoryPaymentLog } from '../../../types';
+import { Supplier, FactoryTransaction, UserRole } from '../../../types';
 import { materialLabels } from '../components/SharedFactoryComponents';
 import { useToast } from '../../../context/ToastContext';
 import { useAuth } from '../../../context/AuthContext';
@@ -17,60 +22,18 @@ interface SuppliersTabProps {
     onOpenModal: (category: any, metadata?: any) => void;
 }
 
-const supplierLedgerCategories = ['SUPPLIER', 'CUSTOMS', 'SUPPLIER_PAYMENT', 'SUPPLIER_DEPOSIT', 'SUPPLIER_WITHDRAWAL'];
-const supplierDebtCategories = ['SUPPLIER', 'CUSTOMS'];
-const unifiedSupplierPaymentAllocationPattern = /توزيع دين:\s*\$?([\d,]+)/;
-
-const isSupplierDebtInvoice = (tx: FactoryTransaction) => supplierDebtCategories.includes(tx.category);
-const isSupplierAccountMovement = (tx: FactoryTransaction) => ['SUPPLIER_PAYMENT', 'SUPPLIER_DEPOSIT', 'SUPPLIER_WITHDRAWAL'].includes(tx.category);
-const isUnifiedSupplierPaymentLog = (log: FactoryPaymentLog) => (log.notes || '').includes('تسديد موحد');
-const getUnifiedSupplierDebtAllocation = (tx: FactoryTransaction) => {
-    const match = (tx.notes || '').match(unifiedSupplierPaymentAllocationPattern);
-    return match ? Number(match[1].replace(/,/g, '')) || 0 : 0;
-};
-const getSupplierStandaloneInvoicePaidAmount = (tx: FactoryTransaction) => {
-    if (!isSupplierDebtInvoice(tx)) return 0;
-    if (!tx.paymentHistory || tx.paymentHistory.length === 0) return tx.paidAmount || 0;
-    return tx.paymentHistory
-        .filter(log => !isUnifiedSupplierPaymentLog(log))
-        .reduce((sum, log) => sum + (Number(log.amount) || 0), 0);
-};
-const getSupplierBilledDebtAmount = (tx: FactoryTransaction) => {
-    if (isSupplierDebtInvoice(tx)) return tx.amount || 0;
-    return 0;
-};
-const getSupplierDebtAmount = (tx: FactoryTransaction) => {
-    if (isSupplierDebtInvoice(tx)) return Math.max((tx.amount || 0) - (tx.paidAmount || 0), 0);
-    return 0;
-};
-const getSupplierPaidAmount = (tx: FactoryTransaction) => {
-    if (isSupplierDebtInvoice(tx)) return tx.paidAmount || 0;
-    return 0;
-};
-const getSupplierSettledAmount = (tx: FactoryTransaction) => {
-    if (isSupplierDebtInvoice(tx)) return tx.paidAmount || 0;
-    if (tx.category === 'SUPPLIER_PAYMENT' || tx.category === 'SUPPLIER_DEPOSIT') return tx.amount || 0;
-    if (tx.category === 'SUPPLIER_WITHDRAWAL') return -(tx.amount || 0);
-    return 0;
-};
-const getSupplierNetAmount = (tx: FactoryTransaction) => {
-    if (isSupplierDebtInvoice(tx)) return -getSupplierDebtAmount(tx);
-    if (tx.category === 'SUPPLIER_PAYMENT') return (tx.amount || 0) - getUnifiedSupplierDebtAllocation(tx);
-    if (tx.category === 'SUPPLIER_DEPOSIT') return tx.amount || 0;
-    if (tx.category === 'SUPPLIER_WITHDRAWAL') return -(tx.amount || 0);
-    return 0;
-};
 const formatSignedMoney = (value: number) => `${value < 0 ? '-' : value > 0 ? '+' : ''}$${Math.abs(value).toLocaleString()}`;
-type DeleteTxMode = 'RETURN_TO_SUPPLIER' | 'KEEP_AMOUNT';
 
 export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps) => {
     const { t: translate } = useTranslation();
     const { user } = useAuth();
     const toast = useToast();
+    const isAdmin = user?.role === UserRole.ADMIN || user?.role === UserRole.SUPER_ADMIN;
+    const hasPerm = (key: PermissionKey) => (isAdmin || user?.role === UserRole.SUPERVISOR) && user?.permissions?.includes(key);
     const [searchTerm, setSearchTerm] = useState('');
     const [showAddModal, setShowAddModal] = useState(false);
     const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
-    const [viewingSupplier, setViewingSupplier] = useState<Supplier | null>(null);
+    const [viewingSupplierId, setViewingSupplierId] = useState<Supplier['id'] | null>(null);
     const [statusFilter, setStatusFilter] = useState<'ALL' | 'PAID' | 'DEBT'>('ALL');
     const [supplierBalanceFilter, setSupplierBalanceFilter] = useState<'ALL' | 'DEBT' | 'CREDIT'>('ALL');
     const [fromDate, setFromDate] = useState('');
@@ -96,26 +59,30 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
     const [balanceModal, setBalanceModal] = useState<{ isOpen: boolean, type: 'PAYMENT' | 'WITHDRAWAL' }>({ isOpen: false, type: 'PAYMENT' });
     const [balanceAmount, setBalanceAmount] = useState('');
     const [balanceNote, setBalanceNote] = useState('');
+    const [busy, setBusy] = useState(false);
+    const pending = React.useRef(false);
+    const paymentRequest = React.useRef('');
+    const beginWrite = () => {
+        if (pending.current) return false;
+        pending.current = true;
+        setBusy(true);
+        return true;
+    };
+    const endWrite = () => { pending.current = false; setBusy(false); };
     const [deleteTxModal, setDeleteTxModal] = useState<FactoryTransaction | null>(null);
 
     const suppliers = useMemo(() => db.getSuppliers(), [refreshTrigger, localRefresh]);
 
+    const viewingSupplier = suppliers.find(s => String(s.id) === String(viewingSupplierId));
+
     // حساب الرصيد الحقيقي لكل مورد من الحركات المالية
-    const supplierBalances: Record<string, number> = useMemo(() => {
+    const supplierBalances = useMemo(() => {
         const balances: Record<string, number> = {};
-        const allTxs = db.getFactoryTransactions();
-        suppliers.forEach(s => {
-            const sid = String(s.id);
-            const sTxs = allTxs.filter(t =>
-                String(t.supplierId) === sid &&
-                supplierLedgerCategories.includes(t.category)
-            );
-            let balance = 0;
-            sTxs.forEach(t => {
-                balance += getSupplierNetAmount(t);
-            });
-            balances[sid] = balance;
-        });
+        for (const tx of db.getFactoryTransactions()) {
+            if (!isSupplierLedgerMovement(tx)) continue;
+            const sid = String(tx.supplierId);
+            balances[sid] = Math.round(((balances[sid] || 0) + getSupplierNetAmount(tx)) * 100) / 100;
+        }
         return balances;
     }, [suppliers, refreshTrigger, localRefresh]);
 
@@ -125,7 +92,8 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
         let debtCount = 0;
         let creditCount = 0;
 
-        Object.values(supplierBalances).forEach(balance => {
+        suppliers.forEach(supplier => {
+            const balance = supplierBalances[String(supplier.id)] || 0;
             if (balance < 0) {
                 totalDebt += Math.abs(balance);
                 debtCount++;
@@ -159,17 +127,16 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
     }, [suppliers, searchTerm, supplierBalances, supplierBalanceFilter]);
 
     const isDateInRange = (date: string) => {
-        const txDate = new Date(date).setHours(0, 0, 0, 0);
-        const start = fromDate ? new Date(fromDate).setHours(0, 0, 0, 0) : 0;
-        const end = toDate ? new Date(toDate).setHours(23, 59, 59, 999) : Infinity;
-        return txDate >= start && txDate <= end;
+        if (!fromDate && !toDate) return true;
+        const day = logisticsDay(date);
+        return (!fromDate || day >= fromDate) && (!toDate || day <= toDate);
     };
 
     const supplierDateFilteredTxs = useMemo(() => {
         if (!viewingSupplier) return [];
         return db.getFactoryTransactions().filter(t =>
             String(t.supplierId) === String(viewingSupplier.id) &&
-            supplierLedgerCategories.includes(t.category) &&
+            isSupplierLedgerMovement(t) &&
             isDateInRange(t.date)
         );
     }, [viewingSupplier, refreshTrigger, localRefresh, fromDate, toDate]);
@@ -177,9 +144,11 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
     const supplierSummary = useMemo(() => {
         const paidMovements = supplierDateFilteredTxs.filter(t => (isSupplierAccountMovement(t) && getSupplierSettledAmount(t) !== 0) || getSupplierStandaloneInvoicePaidAmount(t) > 0);
         const debtMovements = supplierDateFilteredTxs.filter(t => getSupplierBilledDebtAmount(t) > 0);
-        const paid = Math.max(0, paidMovements.reduce((sum, t) => sum + (isSupplierAccountMovement(t) ? getSupplierSettledAmount(t) : getSupplierStandaloneInvoicePaidAmount(t)), 0));
+        const paid = paidMovements.reduce((sum, t) => sum + (isSupplierAccountMovement(t) ? getSupplierSettledAmount(t) : getSupplierStandaloneInvoicePaidAmount(t)), 0);
         const debt = debtMovements.reduce((sum, t) => sum + getSupplierBilledDebtAmount(t), 0);
-        const net = supplierDateFilteredTxs.reduce((sum, t) => sum + getSupplierNetAmount(t), 0);
+        const net = fromDate || toDate
+            ? Math.round((paid - debt) * 100) / 100
+            : supplierBalances[String(viewingSupplier?.id)] || 0;
 
         return {
             paid,
@@ -189,7 +158,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
             debtCount: debtMovements.length,
             totalCount: supplierDateFilteredTxs.length
         };
-    }, [supplierDateFilteredTxs]);
+    }, [supplierDateFilteredTxs, supplierBalances, viewingSupplier?.id, fromDate, toDate]);
 
     const supplierTxs = useMemo(() => {
         let txs = supplierDateFilteredTxs;
@@ -233,6 +202,8 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
         if (tx.category === 'SUPPLIER_PAYMENT') return tx.notes || 'تسديد مورد';
         if (tx.category === 'SUPPLIER_DEPOSIT') return tx.notes || 'إيداع رصيد مورد';
         if (tx.category === 'SUPPLIER_WITHDRAWAL') return tx.notes || 'سحب رصيد مورد';
+        if (tx.category === 'CUSTOMS') return tx.notes || 'رسوم كمرك';
+        if (tx.category === 'TRANSPORT_IN' && !tx.materialType) return tx.notes || 'شحنة واردة';
         if (tx.materialType && materialLabels[tx.materialType]) return translate(materialLabels[tx.materialType]);
         return tx.materialType || 'مواد أولية';
     };
@@ -254,25 +225,21 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
         };
     };
 
-    const handleSaveSupplier = (e: React.FormEvent) => {
+    const handleSaveSupplier = async (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
-        const form = e.currentTarget as HTMLFormElement;
-        const fd = new FormData(form);
-        const name = fd.get('name') as string;
-        const phone = fd.get('phone') as string;
-        const address = fd.get('address') as string;
-
-        if (editingSupplier) {
-            db.updateSupplier(user!.id, editingSupplier.id, { name, phone, address });
-            toast.success('تم تحديث بيانات المورد بنجاح');
+        const fd = new FormData(e.currentTarget);
+        const fields = { name: String(fd.get('name') || '').trim(), phone: String(fd.get('phone') || ''), address: String(fd.get('address') || '').trim() };
+        if (!fields.name) { toast.error('أدخل اسم المورد'); return; }
+        if (!user || !beginWrite()) return;
+        try {
+            if (editingSupplier) await db.updateSupplier(user.id, editingSupplier.id, fields);
+            else await db.addSupplier(user.id, fields);
+            toast.success(editingSupplier ? 'تم تحديث بيانات المورد بنجاح' : 'تمت إضافة المورد الجديد بنجاح');
             setEditingSupplier(null);
-            forceUpdate();
-        } else {
-            db.addSupplier(user!.id, { name, phone, address });
-            toast.success('تمت إضافة المورد الجديد بنجاح');
             setShowAddModal(false);
-            forceUpdate();
-        }
+        } catch (err: any) {
+            toast.error('تعذر حفظ المورد', err.message);
+        } finally { endWrite(); }
     };
 
     const handleOpenDelete = (e: React.MouseEvent, supplier: Supplier) => {
@@ -280,99 +247,33 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
         setDeleteModal({ isOpen: true, supplier });
     };
 
-    const executeDelete = () => {
-        if (!deleteModal.supplier) return;
+    const executeDelete = async () => {
+        if (!deleteModal.supplier || !user || !beginWrite()) return;
         try {
             const supplierIdToDelete = deleteModal.supplier.id;
-            db.deleteSupplier(user!.id, supplierIdToDelete);
+            await db.deleteSupplier(user.id, supplierIdToDelete);
             toast.success('تم حذف المورد نهائياً من سجلات المصنع');
 
             // تحديث الحالات المحلية فوراً
             if (viewingSupplier?.id === supplierIdToDelete) {
-                setViewingSupplier(null);
+                setViewingSupplierId(null);
             }
 
             setDeleteModal({ isOpen: false, supplier: null });
             forceUpdate();
         } catch (err: any) {
             toast.error('فشل الحذف', err.message);
-        }
-    };
-
-    const payOldestSupplierDebts = async (amount: number) => {
-        if (!viewingSupplier) return { paid: 0, remainder: amount, invoices: 0 };
-
-        let remainingPayment = amount;
-        const openInvoices = db.getFactoryTransactions()
-            .filter(tx =>
-                String(tx.supplierId) === String(viewingSupplier.id) &&
-                isSupplierDebtInvoice(tx) &&
-                getSupplierDebtAmount(tx) > 0
-            )
-            .sort((a, b) => {
-                const dateDiff = new Date(a.date).getTime() - new Date(b.date).getTime();
-                if (dateDiff !== 0) return dateDiff;
-                return Number(a.id) - Number(b.id);
-            });
-
-        const totalOpenDebt = openInvoices.reduce((sum, tx) => sum + getSupplierDebtAmount(tx), 0);
-        const allocations: { id: FactoryTransaction['id']; amount: number }[] = [];
-        for (const invoice of openInvoices) {
-            if (remainingPayment <= 0) break;
-
-            const invoiceDebt = getSupplierDebtAmount(invoice);
-            const appliedAmount = Math.min(invoiceDebt, remainingPayment);
-            const updatedPaidAmount = (invoice.paidAmount || 0) + appliedAmount;
-            const newLog: FactoryPaymentLog = {
-                id: Date.now() + allocations.length,
-                amount: appliedAmount,
-                date: new Date().toISOString(),
-                addedBy: user?.fullName || 'موظف غير معروف',
-                notes: 'تسديد موحد'
-            };
-            const updatedHistory = [...(invoice.paymentHistory || []), newLog];
-
-            await db.updateFactoryTransaction(user!.id, invoice.id, {
-                paidAmount: updatedPaidAmount,
-                payment_history: updatedHistory,
-                paymentHistory: updatedHistory
-            });
-
-            allocations.push({ id: invoice.id, amount: appliedAmount });
-            remainingPayment -= appliedAmount;
-        }
-
-        return {
-            paid: Math.min(amount, totalOpenDebt),
-            remainder: remainingPayment,
-            invoices: allocations.length,
-            allocations
-        };
-    };
-
-    const buildUnifiedSupplierPaymentDescription = (amount: number, result: Awaited<ReturnType<typeof payOldestSupplierDebts>>, note: string) => {
-        const allocationText = result.allocations.length > 0
-            ? `توزعت على ${result.allocations.length} حركة: ${result.allocations.map(a => `#${(Number(a.id) % 10000).toString().padStart(4, '0')} ($${a.amount.toLocaleString()})`).join('، ')}`
-            : 'لا توجد حركات دين مفتوحة';
-        const remainderText = result.remainder > 0 ? ` | رصيد مقدم: $${result.remainder.toLocaleString()}` : '';
-        const noteText = note.trim() ? ` | ملاحظة: ${note.trim()}` : '';
-        return `تسديد مورد موحد $${amount.toLocaleString()} - ${allocationText}${remainderText} | توزيع دين: $${result.paid.toLocaleString()}${noteText}`;
+        } finally { endWrite(); }
     };
 
     const handleBalanceAction = async () => {
         if (!viewingSupplier || !balanceAmount) return;
         const amt = Number(balanceAmount);
-        if (isNaN(amt) || amt <= 0) { toast.error('الرجاء إدخال مبلغ صحيح'); return; }
+        if (!Number.isFinite(amt) || amt <= 0 || Number(amt.toFixed(2)) !== amt) { toast.error('الرجاء إدخال مبلغ صحيح'); return; }
+        if (!user || !beginWrite()) return;
         try {
+            const result = await db.settleSupplierPayment(user.id, viewingSupplier.id, amt, balanceNote, paymentRequest.current, balanceModal.type);
             if (balanceModal.type === 'PAYMENT') {
-                const result = await payOldestSupplierDebts(amt);
-                await db.addSupplierTransaction(user!.id, {
-                    supplierId: viewingSupplier.id,
-                    type: 'PAYMENT',
-                    amount: amt,
-                    description: buildUnifiedSupplierPaymentDescription(amt, result, balanceNote),
-                });
-
                 if (result.paid > 0 && result.remainder > 0) {
                     toast.success('تم التسديد وإضافة الرصيد', `تم تسديد $${result.paid.toLocaleString()} وإضافة $${result.remainder.toLocaleString()} للحساب`);
                 } else if (result.paid > 0) {
@@ -382,21 +283,13 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                 }
                 setStatusFilter('PAID');
             } else {
-                await db.addSupplierTransaction(user!.id, {
-                    supplierId: viewingSupplier.id,
-                    type: balanceModal.type,
-                    amount: amt,
-                    description: balanceNote || 'سحب رصيد',
-                });
                 toast.success('تم السحب بنجاح');
                 setStatusFilter('ALL');
             }
-            const updatedSupplier = db.suppliers.find(s => s.id === viewingSupplier.id);
-            if (updatedSupplier) setViewingSupplier({ ...updatedSupplier });
             setBalanceModal({ isOpen: false, type: 'PAYMENT' });
             setBalanceAmount(''); setBalanceNote('');
             forceUpdate();
-        } catch (err) { toast.error('حدث خطأ أثناء العملية'); }
+        } catch (err: any) { toast.error('تعذر تنفيذ العملية', err.message); } finally { endWrite(); }
     };
 
     const handleOpenDeleteTx = (tx: FactoryTransaction) => {
@@ -404,34 +297,25 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
     };
 
     const executeDeleteTx = async (mode: DeleteTxMode) => {
-        if (!deleteTxModal || !viewingSupplier) return;
-
-        const tx = deleteTxModal;
-        const paidAmount = getSupplierPaidAmount(tx);
-        const invoiceRef = `#${(Number(tx.id) % 10000).toString().padStart(4, '0')}`;
-
+        if (!deleteTxModal || !user || !beginWrite()) return;
         try {
-            if (mode === 'RETURN_TO_SUPPLIER' && paidAmount > 0) {
-                await db.addSupplierTransaction(user!.id, {
-                    supplierId: viewingSupplier.id,
-                    type: 'PAYMENT',
-                    amount: paidAmount,
-                    description: `إرجاع مبلغ للمورد بعد حذف الحركة ${invoiceRef}`,
-                });
-            }
-
-            await db.deleteFactoryTransaction(user!.id, tx.id);
-            toast.success(
-                mode === 'RETURN_TO_SUPPLIER' && paidAmount > 0
-                    ? 'تم حذف الحركة وإرجاع المبلغ للمورد'
-                    : 'تم حذف الحركة مع الاحتفاظ بالمبلغ'
-            );
+            await db.removeSupplierMovement(user.id, deleteTxModal, mode);
+            toast.success(mode === 'RETURN_TO_SUPPLIER' ? 'تم حذف الحركة وإرجاع المبلغ للمورد' : 'تم إلغاء الحركة');
             setDeleteTxModal(null);
-            forceUpdate();
         } catch (err: any) {
             toast.error('فشل حذف الحركة', err.message || 'تعذر تنفيذ العملية');
-        }
+        } finally { endWrite(); }
     };
+
+    if ([db.suppliersStatus, db.factoryTransactionsStatus].includes('error')) {
+        return <Card className="p-8 text-center">
+            <p role="alert">تعذر تحميل كشف الموردين.</p>
+            <Button onClick={() => Promise.all([db.fetchSuppliers(), db.fetchFactoryTransactions()])}>إعادة المحاولة</Button>
+        </Card>;
+    }
+    if (db.suppliersStatus === 'loading' || db.factoryTransactionsStatus === 'loading') {
+        return <Card className="p-8 text-center">جاري تحميل كشف الموردين…</Card>;
+    }
 
     if (viewingSupplier) {
         return (
@@ -440,7 +324,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                 <div className="flex flex-col md:flex-row justify-between items-center gap-4 bg-white p-6 rounded-[2.5rem] border border-gray-100 shadow-xl relative overflow-hidden">
                     <div className="absolute top-0 right-0 w-64 h-64 bg-blue-50/50 rounded-full blur-3xl -mr-32 -mt-32"></div>
                     <div className="flex items-center gap-6 relative z-10">
-                        <button onClick={() => setViewingSupplier(null)} className="p-3 bg-gray-50 text-gray-500 rounded-2xl hover:bg-[#0e3c63] hover:text-white transition-all transform hover:translate-x-1">
+                        <button onClick={() => setViewingSupplierId(null)} className="p-3 bg-gray-50 text-gray-500 rounded-2xl hover:bg-[#0e3c63] hover:text-white transition-all transform hover:translate-x-1">
                             <ArrowLeft size={24} />
                         </button>
                         <div className="w-20 h-20 bg-blue-50 text-[#0e3c63] rounded-3xl flex items-center justify-center font-black text-3xl shadow-inner border border-blue-100">
@@ -462,7 +346,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                             onClick={() => setStatusFilter('DEBT')}
                             className={`p-5 rounded-[1.5rem] min-w-[170px] border-2 text-right transition-all ${statusFilter === 'DEBT' ? 'bg-red-600 text-white border-red-600 shadow-xl' : 'bg-red-50 border-red-100 hover:border-red-300 text-red-700'}`}
                         >
-                            <span className={`block text-[10px] font-black uppercase tracking-widest mb-1 ${statusFilter === 'DEBT' ? 'text-red-100' : 'text-red-600'}`}>الدين</span>
+                            <span className={`block text-[10px] font-black uppercase tracking-widest mb-1 ${statusFilter === 'DEBT' ? 'text-red-100' : 'text-red-600'}`}>إجمالي الفواتير</span>
                             <h3 className="text-2xl font-black font-mono" dir="ltr">${supplierSummary.debt.toLocaleString()}</h3>
                             <span className={`text-[10px] font-black mt-2 inline-block ${statusFilter === 'DEBT' ? 'text-red-100' : 'text-red-500'}`}>{supplierSummary.debtCount.toLocaleString()} حركة</span>
                         </button>
@@ -478,7 +362,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                             onClick={() => setStatusFilter('ALL')}
                             className={`p-5 rounded-[1.5rem] min-w-[220px] border-2 text-right transition-all ${statusFilter === 'ALL' ? netCardTheme.active : netCardTheme.idle}`}
                         >
-                            <span className={`block text-[10px] font-black uppercase tracking-widest mb-1 ${statusFilter === 'ALL' ? netCardTheme.labelActive : netCardTheme.labelIdle}`}>الصافي بين الدين والمسدد</span>
+                            <span className={`block text-[10px] font-black uppercase tracking-widest mb-1 ${statusFilter === 'ALL' ? netCardTheme.labelActive : netCardTheme.labelIdle}`}>{fromDate || toDate ? 'صافي الحركات للفترة' : 'الصافي بين الدين والمسدد'}</span>
                             <h3 className="text-2xl font-black font-mono" dir="ltr">
                                 {formatSignedMoney(supplierSummary.net)}
                             </h3>
@@ -491,11 +375,11 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
 
                 {/* Balance Action Buttons */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <button onClick={() => { setBalanceModal({ isOpen: true, type: 'PAYMENT' }); setBalanceAmount(''); setBalanceNote(''); }} className="p-5 rounded-[2rem] bg-emerald-50 border-2 border-emerald-100 hover:border-emerald-300 transition-all flex items-center gap-4 group hover:shadow-lg">
+                    <button disabled={!hasPerm('ADD_FACTORY_SUP')} onClick={() => { paymentRequest.current = crypto.randomUUID(); setBalanceModal({ isOpen: true, type: 'PAYMENT' }); setBalanceAmount(''); setBalanceNote(''); }} className="p-5 rounded-[2rem] bg-emerald-50 border-2 border-emerald-100 hover:border-emerald-300 transition-all flex items-center gap-4 group hover:shadow-lg">
                         <div className="p-3 bg-emerald-500 text-white rounded-2xl shadow-md group-hover:scale-110 transition-transform"><Wallet size={22} /></div>
                         <div className="text-right"><p className="text-xs font-black text-emerald-700">تسديد / إضافة رصيد</p><p className="text-[10px] text-emerald-500 font-bold mt-1">يسدد الدين أولاً والزائد يصير رصيد</p></div>
                     </button>
-                    <button onClick={() => { setBalanceModal({ isOpen: true, type: 'WITHDRAWAL' }); setBalanceAmount(''); setBalanceNote(''); }} className="p-5 rounded-[2rem] bg-amber-50 border-2 border-amber-100 hover:border-amber-300 transition-all flex items-center gap-4 group hover:shadow-lg">
+                    <button disabled={!hasPerm('ADD_FACTORY_SUP')} onClick={() => { paymentRequest.current = crypto.randomUUID(); setBalanceModal({ isOpen: true, type: 'WITHDRAWAL' }); setBalanceAmount(''); setBalanceNote(''); }} className="p-5 rounded-[2rem] bg-amber-50 border-2 border-amber-100 hover:border-amber-300 transition-all flex items-center gap-4 group hover:shadow-lg">
                         <div className="p-3 bg-amber-500 text-white rounded-2xl shadow-md group-hover:scale-110 transition-transform"><ArrowUpRight size={22} /></div>
                         <div className="text-right"><p className="text-xs font-black text-amber-700">سحب رصيد</p><p className="text-[10px] text-amber-500 font-bold mt-1">يسجل الحركة حتى لو الرصيد صفر</p></div>
                     </button>
@@ -506,7 +390,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                     <div className="flex flex-wrap p-1.5 rounded-2xl bg-gray-50 border border-gray-100 gap-2">
                         <button onClick={() => setStatusFilter('ALL')} className={`px-5 py-2.5 rounded-xl text-xs font-black transition-all ${statusFilter === 'ALL' ? 'bg-[#0e3c63] text-white shadow-md' : 'text-gray-400 hover:bg-white'}`}>الكل</button>
                         <button onClick={() => setStatusFilter('PAID')} className={`px-5 py-2.5 rounded-xl text-xs font-black transition-all ${statusFilter === 'PAID' ? 'bg-emerald-600 text-white shadow-md' : 'text-gray-400 hover:bg-white'}`}>المسدد</button>
-                        <button onClick={() => setStatusFilter('DEBT')} className={`px-5 py-2.5 rounded-xl text-xs font-black transition-all ${statusFilter === 'DEBT' ? 'bg-red-600 text-white shadow-md' : 'text-gray-400 hover:bg-white'}`}>الدين</button>
+                        <button onClick={() => setStatusFilter('DEBT')} className={`px-5 py-2.5 rounded-xl text-xs font-black transition-all ${statusFilter === 'DEBT' ? 'bg-red-600 text-white shadow-md' : 'text-gray-400 hover:bg-white'}`}>الفواتير</button>
                     </div>
                     <DateRangePicker from={fromDate} to={toDate} onChangeFrom={setFromDate} onChangeTo={setToDate} />
                 </div>
@@ -537,12 +421,14 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                                     const invoiceValue = tx.amount || 0;
                                     const debtAmount = getSupplierDebtAmount(tx);
                                     const isDebtInvoice = isSupplierDebtInvoice(tx);
-                                    const paidAmount = isDebtInvoice ? getSupplierPaidAmount(tx) : getSupplierSettledAmount(tx);
-                                    const isAccountBalanceMovement = ['SUPPLIER_PAYMENT', 'SUPPLIER_DEPOSIT', 'SUPPLIER_WITHDRAWAL'].includes(tx.category);
+                                    const paidAmount = getSupplierSettledAmount(tx);
+                                    const isAccountBalanceMovement = isSupplierAccountMovement(tx);
                                     const isFullyPaid = isDebtInvoice && debtAmount === 0 && paidAmount > 0;
                                     const isPaidOnly = !isDebtInvoice && paidAmount > 0 && debtAmount === 0;
                                     const isDebtOnly = debtAmount > 0 && paidAmount === 0;
-                                    const canEditFinance = isSupplierDebtInvoice(tx);
+                                    const mayChangeInvoice = !tx.isLocked || isAdmin;
+                                    const canEditFinance = isDebtInvoice && mayChangeInvoice && hasPerm('EDIT_FACTORY_LOG');
+                                    const canDelete = isDebtInvoice ? mayChangeInvoice && hasPerm('DELETE_FACTORY_LOG') : hasPerm('DELETE_FACTORY_SUP');
                                     const movementUser = getMovementUser(tx);
                                     return (
                                         <tr key={tx.id} className="hover:bg-blue-50/20 transition-all group">
@@ -588,12 +474,12 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                                                         onClick={() => canEditFinance && onOpenModal(tx.category, { tx })}
                                                         disabled={!canEditFinance}
                                                         className={`p-2.5 rounded-xl border transition-all ${canEditFinance ? 'bg-white text-blue-600 border-gray-200 hover:bg-blue-50 hover:shadow-md' : 'bg-gray-50 text-gray-200 border-gray-100 cursor-not-allowed'}`}
-                                                        title={!canEditFinance ? 'حركة مالية مباشرة' : 'تعديل مبلغ الفاتورة وبياناتها'}
+                                                        title={!isDebtInvoice ? 'حركة مالية مباشرة' : canEditFinance ? 'تعديل مبلغ الفاتورة وبياناتها' : 'تعديل الفاتورة غير متاح'}
                                                     >
                                                         <Edit3 size={18} />
                                                     </button>
                                                     <button
-                                                        onClick={() => handleOpenDeleteTx(tx)}
+                                                        disabled={!canDelete} onClick={() => handleOpenDeleteTx(tx)}
                                                         className="p-2.5 bg-white text-red-500 border border-gray-200 rounded-xl hover:bg-red-500 hover:text-white transition-all shadow-sm"
                                                         title="حذف الحركة"
                                                     >
@@ -625,94 +511,22 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                             <div className="p-8 pt-0 space-y-5">
                                 <div>
                                     <label className="text-xs font-black text-gray-500 uppercase block mb-2">المبلغ ($)</label>
-                                    <input type="number" value={balanceAmount} onChange={e => setBalanceAmount(e.target.value)} placeholder="0" className="w-full h-16 text-center text-3xl font-black font-mono bg-gray-50 border-2 border-gray-200 rounded-2xl focus:border-[#0e3c63] outline-none" />
+                                    <input type="number" disabled={busy} step="0.01" value={balanceAmount} onChange={e => setBalanceAmount(e.target.value)} placeholder="0" className="w-full h-16 text-center text-3xl font-black font-mono bg-gray-50 border-2 border-gray-200 rounded-2xl focus:border-[#0e3c63] outline-none" />
                                 </div>
                                 <div>
                                     <label className="text-xs font-black text-gray-500 uppercase block mb-2">ملاحظات (اختياري)</label>
-                                    <input type="text" value={balanceNote} onChange={e => setBalanceNote(e.target.value)} placeholder="وصف العملية..." className="w-full h-14 px-4 bg-gray-50 border border-gray-200 rounded-2xl focus:border-[#0e3c63] outline-none text-sm font-bold" />
+                                    <input type="text" disabled={busy} value={balanceNote} onChange={e => setBalanceNote(e.target.value)} placeholder="وصف العملية..." className="w-full h-14 px-4 bg-gray-50 border border-gray-200 rounded-2xl focus:border-[#0e3c63] outline-none text-sm font-bold" />
                                 </div>
                             </div>
                             <div className="p-8 pt-0 flex gap-3">
-                                <Button onClick={handleBalanceAction} className={`flex-1 h-14 text-white rounded-2xl shadow-xl font-black ${balanceModal.type === 'PAYMENT' ? 'bg-emerald-600' : 'bg-amber-600'}`}>تنفيذ العملية</Button>
-                                <button onClick={() => setBalanceModal({ isOpen: false, type: 'PAYMENT' })} className="px-8 h-14 rounded-2xl font-bold text-gray-500 hover:bg-gray-50">إلغاء</button>
+                                <Button disabled={busy} onClick={handleBalanceAction} className={`flex-1 h-14 text-white rounded-2xl shadow-xl font-black ${balanceModal.type === 'PAYMENT' ? 'bg-emerald-600' : 'bg-amber-600'}`}>تنفيذ العملية</Button>
+                                <button disabled={busy} onClick={() => setBalanceModal({ isOpen: false, type: 'PAYMENT' })} className="px-8 h-14 rounded-2xl font-bold text-gray-500 hover:bg-gray-50">إلغاء</button>
                             </div>
                         </div>
                     </div>
                 )}
 
-                {deleteTxModal && (
-                    <div className="fixed inset-0 bg-[#0e3c63]/60 backdrop-blur-md z-[850] flex items-center justify-center p-4 !mt-0 animate-fade-in">
-                        <div className="bg-white rounded-[2.5rem] w-full max-w-xl shadow-2xl overflow-hidden border border-white/30">
-                            <div className="p-8 bg-gradient-to-br from-slate-900 to-[#0e3c63] text-white relative overflow-hidden">
-                                <div className="absolute inset-0 opacity-10" style={{ backgroundImage: `url(${carbonFibre})` }}></div>
-                                <div className="relative z-10 flex items-start gap-4">
-                                    <div className="w-16 h-16 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center shadow-xl">
-                                        <Trash2 size={30} />
-                                    </div>
-                                    <div>
-                                        <p className="text-[10px] font-black text-blue-100 uppercase tracking-[0.25em] mb-2">إجراء حذف الحركة</p>
-                                        <h3 className="text-2xl font-black">اختيار طريقة الحذف</h3>
-                                        <p className="text-sm text-blue-100 font-bold mt-2">{getMaterialDisplay(deleteTxModal)} • INV #{(Number(deleteTxModal.id) % 10000).toString().padStart(4, '0')}</p>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="p-8 space-y-5">
-                                <div className="grid grid-cols-3 gap-3">
-                                    <div className="bg-blue-50 border border-blue-100 rounded-2xl p-4">
-                                        <p className="text-[9px] font-black text-blue-500 uppercase tracking-widest mb-1">قيمة</p>
-                                        <p className="font-mono font-black text-lg text-[#0e3c63]" dir="ltr">${(deleteTxModal.amount || 0).toLocaleString()}</p>
-                                    </div>
-                                    <div className="bg-red-50 border border-red-100 rounded-2xl p-4">
-                                        <p className="text-[9px] font-black text-red-500 uppercase tracking-widest mb-1">الدين</p>
-                                        <p className="font-mono font-black text-lg text-red-600" dir="ltr">${getSupplierDebtAmount(deleteTxModal).toLocaleString()}</p>
-                                    </div>
-                                    <div className="bg-emerald-50 border border-emerald-100 rounded-2xl p-4">
-                                        <p className="text-[9px] font-black text-emerald-500 uppercase tracking-widest mb-1">الواصل</p>
-                                        <p className="font-mono font-black text-lg text-emerald-600" dir="ltr">${getSupplierPaidAmount(deleteTxModal).toLocaleString()}</p>
-                                    </div>
-                                </div>
-
-                                <div className="space-y-3">
-                                    <button
-                                        onClick={() => executeDeleteTx('RETURN_TO_SUPPLIER')}
-                                        className="w-full min-h-16 p-4 rounded-2xl bg-red-600 hover:bg-red-700 text-white shadow-xl shadow-red-100 border-b-4 border-red-800 active:scale-[0.98] transition-all flex items-center justify-between gap-4 text-right"
-                                    >
-                                        <span className="flex items-center gap-3">
-                                            <RefreshCcw size={22} className="shrink-0" />
-                                            <span>
-                                                <span className="block font-black text-sm">حذف مع إرجاع المبلغ للمورد</span>
-                                                <span className="block text-[10px] text-red-100 font-bold mt-1">يرجع الواصل كحركة دفع مستقلة</span>
-                                            </span>
-                                        </span>
-                                        <span className="font-mono font-black text-lg" dir="ltr">${getSupplierPaidAmount(deleteTxModal).toLocaleString()}</span>
-                                    </button>
-
-                                    <button
-                                        onClick={() => executeDeleteTx('KEEP_AMOUNT')}
-                                        className="w-full min-h-16 p-4 rounded-2xl bg-white hover:bg-gray-50 text-gray-800 border-2 border-gray-200 active:scale-[0.98] transition-all flex items-center justify-between gap-4 text-right"
-                                    >
-                                        <span className="flex items-center gap-3">
-                                            <Banknote size={22} className="text-emerald-600 shrink-0" />
-                                            <span>
-                                                <span className="block font-black text-sm">حذف مع الاحتفاظ بالمبلغ</span>
-                                                <span className="block text-[10px] text-gray-400 font-bold mt-1">المبلغ المحتفظ به ظاهر هنا قبل التنفيذ</span>
-                                            </span>
-                                        </span>
-                                        <span className="font-mono font-black text-lg text-emerald-600" dir="ltr">${getSupplierPaidAmount(deleteTxModal).toLocaleString()}</span>
-                                    </button>
-
-                                    <button
-                                        onClick={() => setDeleteTxModal(null)}
-                                        className="w-full h-14 rounded-2xl bg-gray-100 hover:bg-gray-200 text-gray-500 font-black text-sm transition-all flex items-center justify-center gap-2"
-                                    >
-                                        <X size={18} /> إلغاء
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                )}
+                {deleteTxModal && <SupplierMovementDeleteDialog transaction={deleteTxModal} onConfirm={executeDeleteTx} onCancel={() => setDeleteTxModal(null)} busy={busy} />}
             </div>
         );
     }
@@ -737,7 +551,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                         />
                         <Search className="absolute right-4 top-[18px] text-gray-400" size={18} />
                     </div>
-                    <Button onClick={() => setShowAddModal(true)} className="h-[54px] px-8 bg-[#0e3c63] text-white rounded-2xl shadow-lg font-black shrink-0 active:scale-95 transition-all">
+                    <Button disabled={!hasPerm('ADD_FACTORY_SUP')} onClick={() => setShowAddModal(true)} className="h-[54px] px-8 bg-[#0e3c63] text-white rounded-2xl shadow-lg font-black shrink-0 active:scale-95 transition-all">
                         <Plus size={20} /> إضافة مورد جديد
                     </Button>
                 </div>
@@ -811,7 +625,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                     return (
                         <div
                             key={s.id}
-                            onClick={() => setViewingSupplier(s)}
+                            onClick={() => { setStatusFilter('ALL'); setFromDate(''); setToDate(''); setViewingSupplierId(s.id); }}
                             className="bg-white rounded-[2.5rem] border border-gray-100 p-8 flex flex-col hover:shadow-2xl transition-all cursor-pointer group relative overflow-hidden shadow-sm hover:border-blue-200"
                         >
                             <div className="flex justify-between items-start mb-6">
@@ -820,14 +634,14 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                                 </div>
                                 <div className="flex gap-2">
                                     <button
-                                        onClick={(e) => { e.stopPropagation(); setEditingSupplier(s); }}
+                                        disabled={!hasPerm('EDIT_FACTORY_SUP')} onClick={(e) => { e.stopPropagation(); setEditingSupplier(s); }}
                                         className="p-2.5 bg-gray-50 text-gray-400 hover:bg-[#0e3c63] hover:text-white rounded-xl transition-all shadow-sm"
                                         title="تعديل بيانات المورد"
                                     >
                                         <Edit3 size={16} />
                                     </button>
                                     <button
-                                        onClick={(e) => handleOpenDelete(e, s)}
+                                        disabled={!hasPerm('DELETE_FACTORY_SUP')} onClick={(e) => handleOpenDelete(e, s)}
                                         className="p-2.5 bg-red-50 text-red-400 hover:bg-red-500 hover:text-white rounded-xl transition-all shadow-sm"
                                         title="حذف المورد"
                                     >
@@ -867,8 +681,8 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                             <Input name="address" label="العنوان / المنشأ" defaultValue={editingSupplier?.address} placeholder="المدينة، الدولة..." />
                         </div>
                         <div className="p-8 border-t bg-white flex gap-4">
-                            <Button type="submit" className="flex-1 h-14 bg-[#0e3c63] text-white rounded-2xl shadow-xl font-black">حفظ البيانات</Button>
-                            <button type="button" onClick={() => { setShowAddModal(false); setEditingSupplier(null); }} className="px-10 h-14 rounded-2xl font-bold text-gray-500 hover:bg-gray-50">إلغاء</button>
+                            <Button disabled={busy} type="submit" className="flex-1 h-14 bg-[#0e3c63] text-white rounded-2xl shadow-xl font-black">حفظ البيانات</Button>
+                            <button disabled={busy} type="button" onClick={() => { setShowAddModal(false); setEditingSupplier(null); }} className="px-10 h-14 rounded-2xl font-bold text-gray-500 hover:bg-gray-50">إلغاء</button>
                         </div>
                     </form>
                 </div>
@@ -878,7 +692,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
             {deleteModal.isOpen && deleteModal.supplier && (
                 <div className="fixed inset-0 bg-[#0e3c63]/70 backdrop-blur-md z-[900] flex items-center justify-center p-4 animate-fade-in">
                     <div className="bg-white rounded-[3rem] w-full max-w-lg shadow-2xl overflow-hidden border border-white/20">
-                        {Math.abs(supplierBalances[String(deleteModal.supplier.id)] || 0) > 0 ? (
+                        {db.getFactoryTransactions().some(tx => String(tx.supplierId) === String(deleteModal.supplier?.id)) ? (
                             // حالة الحذف المحظور (يوجد دين)
                             <div className="flex flex-col">
                                 <div className="bg-gradient-to-br from-amber-500 to-orange-700 p-10 text-white text-center relative overflow-hidden">
@@ -893,20 +707,20 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                                 </div>
                                 <div className="p-8 space-y-6">
                                     <div className="bg-red-50 rounded-[2rem] p-8 border-2 border-dashed border-red-200 text-center">
-                                        <p className="text-xs font-black text-red-400 uppercase tracking-widest mb-2">الرصيد غير مصفى</p>
+                                        <p className="text-xs font-black text-red-400 uppercase tracking-widest mb-2">رصيد المورد</p>
                                         <h4 className="text-5xl font-black font-mono text-red-600 tracking-tighter" dir="ltr">
                                             {formatSignedMoney(supplierBalances[String(deleteModal.supplier.id)] || 0)}
                                         </h4>
                                     </div>
                                     <p className="text-gray-500 text-center font-bold leading-relaxed px-4">
-                                        عذراً، لا يسمح النظام بحذف مورد تطلبونه مبالغ مالية. يرجى تسوية الحساب (تصفير الميزان) عن طريق تسجيل دفعات واصلة أولاً.
+                                        لهذا المورد حركات مسجّلة. يبقى ملفه مرتبطاً بها حتى عندما يكون رصيده صفراً.
                                     </p>
                                     <div className="space-y-3">
                                         <Button
-                                            onClick={() => setDeleteModal({ isOpen: false, supplier: null })}
+                                            disabled={busy} onClick={() => setDeleteModal({ isOpen: false, supplier: null })}
                                             className="w-full h-16 bg-[#0e3c63] text-white rounded-2xl font-black text-lg shadow-xl active:scale-95 transition-all"
                                         >
-                                            فهمت، سأقوم بالتسوية
+                                            رجوع
                                         </Button>
                                     </div>
                                 </div>
@@ -939,14 +753,14 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                                         </div>
                                     </div>
                                     <div className="space-y-3">
-                                        <Button
+                                        <Button disabled={busy}
                                             onClick={executeDelete}
                                             className="w-full h-16 bg-red-600 hover:bg-red-700 text-white rounded-2xl font-black text-lg flex items-center justify-center gap-3 shadow-xl border-b-4 border-red-800 active:scale-95 transition-all"
                                         >
                                             <XCircle size={22} /> حذف نهائي للمورد
                                         </Button>
                                         <button
-                                            onClick={() => setDeleteModal({ isOpen: false, supplier: null })}
+                                            disabled={busy} onClick={() => setDeleteModal({ isOpen: false, supplier: null })}
                                             className="w-full h-14 bg-gray-50 text-gray-500 hover:bg-gray-100 rounded-2xl font-black text-sm transition-all border border-gray-200"
                                         >
                                             إلغاء التراجع

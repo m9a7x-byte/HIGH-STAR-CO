@@ -47,6 +47,10 @@ class SupabaseService {
   factoryTransactions: FactoryTransaction[] = [];
   private factoryMaterials = legacyFactoryMaterials;
   private factoryMaterialsRequest = 0;
+  private factoryTransactionsRequest = 0;
+  private suppliersRequest = 0;
+  factoryTransactionsStatus: 'loading' | 'ready' | 'error' = 'loading';
+  suppliersStatus: 'loading' | 'ready' | 'error' = 'loading';
   factoryMaterialsStatus: 'loading' | 'ready' | 'error' = 'loading';
   notifications: AppNotification[] = [];
 
@@ -126,6 +130,29 @@ class SupabaseService {
 
   async deleteSupplierTransaction(userId: string, txId: string | number) {
     return this.deleteFactoryTransaction(userId, txId);
+  }
+
+  async settleSupplierPayment(_userId: string | number, supplierId: string | number, amount: number, note: string,
+    requestId: string, kind: 'PAYMENT' | 'WITHDRAWAL' = 'PAYMENT'): Promise<{ paid: number; remainder: number; invoices: number }> {
+    const { data, error } = await supabase.rpc('settle_supplier_payment', {
+      p_supplier_id: supplierId, p_amount: amount, p_note: note, p_request_id: requestId, p_kind: kind
+    });
+    if (error) throw error;
+    await this.fetchFactoryTransactions();
+    return data;
+  }
+
+  async removeSupplierMovement(_userId: string | number, tx: FactoryTransaction, mode: 'RETURN_TO_SUPPLIER' | 'KEEP_AMOUNT') {
+    const expected = {
+      category: tx.category, amount: tx.amount, paid: tx.paidAmount ?? 0,
+      history: tx.paymentHistory ?? [], notes: tx.notes ?? '', allocated: tx.supplierAllocatedAmount ?? null,
+      retained: tx.supplierRetainedAmount ?? 0, locked: tx.isLocked ?? false
+    };
+    const { error } = await supabase.rpc('remove_supplier_movement', {
+      p_supplier_id: tx.supplierId, p_tx_id: tx.id, p_mode: mode, p_expected: expected
+    });
+    if (error) throw error;
+    await this.fetchFactoryTransactions();
   }
 
   async toggleLockSupplierTransaction(userId: string, txId: string | number, isLocked: boolean) {
@@ -499,12 +526,29 @@ class SupabaseService {
 
 
 
-  async fetchSuppliers() {
-    const data = await this.fetchAllRows('suppliers');
-    if (data) {
-      this.suppliers = data;
-      this.notify();
+  private async fetchFactoryRows(table: 'suppliers' | 'factory_transactions') {
+    const rows = [];
+    const ascending = table === 'suppliers';
+    const pageSize = 500;
+    let cursor: string | number | undefined;
+    for (;;) {
+      let query = supabase.from(table).select('*').order('id', { ascending }).limit(pageSize);
+      if (cursor !== undefined) query = ascending ? query.gt('id', cursor) : query.lt('id', cursor);
+      const { data, error } = await query;
+      if (error || !data) return null;
+      rows.push(...data);
+      if (data.length < pageSize) return rows;
+      cursor = data[data.length - 1].id;
     }
+  }
+
+  async fetchSuppliers() {
+    const request = ++this.suppliersRequest;
+    const data = await this.fetchFactoryRows('suppliers');
+    if (request !== this.suppliersRequest) return;
+    this.suppliersStatus = data ? 'ready' : 'error';
+    if (data) this.suppliers = data;
+    this.notify();
   }
 
   async fetchUsers() {
@@ -590,12 +634,17 @@ class SupabaseService {
   }
 
   async fetchFactoryTransactions() {
-    const { data } = await supabase.from('factory_transactions').select('*').order('created_at', { ascending: false });
+    const request = ++this.factoryTransactionsRequest;
+    const data = await this.fetchFactoryRows('factory_transactions');
+    if (request !== this.factoryTransactionsRequest) return;
+    this.factoryTransactionsStatus = data ? 'ready' : 'error';
     if (data) {
-      this.factoryTransactions = data.sort((a,b) => new Date(b.date).getTime()-new Date(a.date).getTime()).map(t => ({
+      this.factoryTransactions = data.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).map(t => ({
         ...t,
         date: t.transaction_date,
         paidAmount: t.paid_amount,
+        supplierAllocatedAmount: t.supplier_allocated_amount,
+        supplierRetainedAmount: t.supplier_retained_amount,
         paymentHistory: t.payment_history,
         supplierId: t.supplier_id,
         supplierName: t.supplier_name,
@@ -608,8 +657,8 @@ class SupabaseService {
         withdrawnBy: t.withdrawn_by,
         agentId: t.agent_id
       }));
-      this.notify();
     }
+    this.notify();
   }
 
   async fetchFactoryMaterials() {
@@ -808,6 +857,10 @@ class SupabaseService {
     this.walletTransactions = [];
     this.factoryTransactions = [];
     this.factoryMaterialsRequest++;
+    this.factoryTransactionsRequest++;
+    this.suppliersRequest++;
+    this.factoryTransactionsStatus = 'loading';
+    this.suppliersStatus = 'loading';
     this.factoryMaterials = legacyFactoryMaterials;
     this.factoryMaterialsStatus = 'loading';
     if (this.realtimeChannel) {
@@ -1616,35 +1669,29 @@ class SupabaseService {
     supabase.from('categories').update(updates).eq('id', id).then();
   }
 
-  addSupplier(userId: any, supplier: any) {
-    // Optimistic local update for instant UI response
-    const optimisticSupplier = { id: Date.now(), ...supplier, currentBalance: 0 };
-    this.suppliers.push(optimisticSupplier);
+  async addSupplier(userId: User['id'], supplier: Pick<Supplier, 'name' | 'phone' | 'address'>) {
+    const { data, error } = await supabase.from('suppliers').insert(supplier).select('*').single();
+    if (error) throw error;
+    this.suppliers = [...this.suppliers.filter(s => String(s.id) !== String(data.id)), data];
     this.notify();
-
-    supabase.from('suppliers').insert(supplier).then(() => {
-      this.fetchSuppliers(); // Refetch to sync real ID
-    });
-    this.logActivity(userId, 'إضافة مورد', 'SUPPLIERS' as any, `إضافة المورد الجديد: ${supplier.name}`);
-    return optimisticSupplier;
+    void this.logActivity(userId, 'إضافة مورد', 'SUPPLIERS', `إضافة المورد الجديد: ${supplier.name}`);
+    return data as Supplier;
   }
-  updateSupplier(userId: any, id: any, supplierData: any) {
-    // Optimistic local update
-    const idx = this.suppliers.findIndex(s => s.id === id);
-    if (idx !== -1) {
-      this.suppliers[idx] = { ...this.suppliers[idx], ...supplierData };
-      this.notify();
-    }
 
-    supabase.from('suppliers').update(supplierData).eq('id', id).then(() => {
-      void this.fetchSuppliers().catch(console.error);
-    });
-    this.logActivity(userId, 'تعديل مورد', 'SUPPLIERS' as any, `تعديل بيانات المورد #${id}`);
+  async updateSupplier(userId: User['id'], id: Supplier['id'], fields: Pick<Supplier, 'name' | 'phone' | 'address'>) {
+    const { data, error } = await supabase.from('suppliers').update(fields).eq('id', id).select('*').single();
+    if (error) throw error;
+    this.suppliers = this.suppliers.map(s => String(s.id) === String(id) ? data : s);
+    this.notify();
+    void this.logActivity(userId, 'تعديل مورد', 'SUPPLIERS', `تعديل بيانات المورد #${id}`);
   }
-  async deleteSupplier(userId: any, id: any) {
-    const { data } = await supabase.from('suppliers').select('name').eq('id', id).single();
-    supabase.from('suppliers').delete().eq('id', id).then();
-    this.logActivity(userId, 'حذف مورد', 'SUPPLIERS' as any, `حذف المورد: ${data?.name || id}`);
+
+  async deleteSupplier(userId: User['id'], id: Supplier['id']) {
+    const { data, error } = await supabase.from('suppliers').delete().eq('id', id).select('name').single();
+    if (error) throw error;
+    this.suppliers = this.suppliers.filter(s => String(s.id) !== String(id));
+    this.notify();
+    void this.logActivity(userId, 'حذف مورد', 'SUPPLIERS', `حذف المورد: ${data.name}`);
   }
 
   async addFactoryTransaction(userId: any, transaction: any) {
@@ -1693,23 +1740,24 @@ class SupabaseService {
       paymentHistory: finalPaymentHistory, // Use the generated history
       date: transaction.date || new Date().toISOString(),
     };
-    this.factoryTransactions.unshift(optimisticTx);
-    this.notify(); // Notify immediately for instant UI update
+    // Supplier-linked rows can be edited or reversed as soon as they appear.
+    // Only expose them after PostgreSQL has assigned their permanent ID.
+    const waitForId = transaction.supplierId != null;
+    if (!waitForId) {
+      this.factoryTransactions.unshift(optimisticTx);
+      this.notify();
+    }
 
     // Then persist to database
     try {
       const { error } = await supabase.from('factory_transactions').insert(dbTx);
       if (error) throw error;
-
-      // Wait a moment before refetching to ensure DB has synced
-      // The realtime subscription will also pick this up
-      setTimeout(() => {
-        void this.fetchFactoryTransactions().then(() => this.notify()).catch(console.error);
-      }, 1500);
+      if (waitForId) await this.fetchFactoryTransactions();
+      else setTimeout(() => { void this.fetchFactoryTransactions().catch(console.error); }, 1500);
     } catch (err) {
       console.error('Insert failed, reverting optimistic add:', err);
       // Remove the optimistic item
-      this.factoryTransactions = this.factoryTransactions.filter(t => t.id !== optimisticTx.id);
+      if (!waitForId) this.factoryTransactions = this.factoryTransactions.filter(t => t.id !== optimisticTx.id);
       this.notify();
       throw err; // Re-throw to caller
     }
@@ -1725,7 +1773,7 @@ class SupabaseService {
     this.logActivity(userId, 'إضافة حركة', context as any, `إضافة حركة جديدة: ${transaction.category}`, '', transaction.amount?.toString());
   }
 
-  async updateFactoryTransaction(userId: any, txId: any, updates: any, confirmWrite = false) {
+  async updateFactoryTransaction(userId: any, txId: any, updates: any, confirmWrite = false, expected?: FactoryTransaction) {
     // Implement Update
     const payload: any = {};
     if (updates.amount !== undefined) payload.amount = updates.amount;
@@ -1739,6 +1787,8 @@ class SupabaseService {
     if (updates.materialType !== undefined) payload.material_type = updates.materialType;
     if (updates.transactionType !== undefined) payload.transaction_type = updates.transactionType;
     if (updates.subType !== undefined) payload.sub_type = updates.subType;
+    if (updates.country !== undefined) payload.country = updates.country;
+    if (updates.province !== undefined) payload.province = updates.province;
     if (updates.source !== undefined) payload.source = updates.source;
     if (updates.supplierId !== undefined) payload.supplier_id = updates.supplierId;
     if (updates.supplierName !== undefined) payload.supplier_name = updates.supplierName;
@@ -1763,8 +1813,17 @@ class SupabaseService {
 
     const write = (async () => {
       try {
-        const request = supabase.from('factory_transactions').update(payload).eq('id', txId);
+        let request = supabase.from('factory_transactions').update(payload).eq('id', txId);
+        if (expected) {
+          request = request.eq('category', expected.category).eq('amount', expected.amount);
+          request = expected.paidAmount == null ? request.is('paid_amount', null) : request.eq('paid_amount', expected.paidAmount);
+          request = expected.supplierId == null ? request.is('supplier_id', null) : request.eq('supplier_id', expected.supplierId);
+          request = expected.isLocked == null ? request.is('is_locked', null) : request.eq('is_locked', expected.isLocked);
+        }
         const { error } = await (confirmWrite ? request.select('id').single() : request);
+        if (error && expected && error.code === 'PGRST116') {
+          throw new Error('تغيّرت الفاتورة أو لم تعد متاحة. أغلق النافذة وافتح الفاتورة مجدداً.');
+        }
         if (error) throw error;
 
         // Audit Log (Async)
@@ -1775,13 +1834,14 @@ class SupabaseService {
         // Revert to original state
         if (oldTx) this.factoryTransactions = this.factoryTransactions.map(tx => tx.id === txId ? oldTx : tx);
         this.notify();
+        if (expected) await this.fetchFactoryTransactions();
         if (confirmWrite) throw err;
       }
     })();
     if (confirmWrite) await write;
   }
 
-  async deleteFactoryTransaction(userId: any, txId: any, confirmWrite = false) {
+  async deleteFactoryTransaction(userId: any, txId: any, confirmWrite = false, expectedUnlinked?: FactoryTransaction) {
     const originalTxs = [...this.factoryTransactions];
     const txToDelete = originalTxs.find(t => t.id === txId);
 
@@ -1791,7 +1851,12 @@ class SupabaseService {
 
     const write = (async () => {
       try {
-        const request = supabase.from('factory_transactions').delete().eq('id', txId);
+        let request = supabase.from('factory_transactions').delete().eq('id', txId);
+        if (expectedUnlinked) {
+          request = request.is('supplier_id', null).eq('category', expectedUnlinked.category).eq('amount', expectedUnlinked.amount);
+          request = expectedUnlinked.isLocked == null ? request.is('is_locked', null) : request.eq('is_locked', expectedUnlinked.isLocked);
+          request = expectedUnlinked.paidAmount == null ? request.is('paid_amount', null) : request.eq('paid_amount', expectedUnlinked.paidAmount);
+        }
         const { error } = await (confirmWrite ? request.select('id').single() : request);
         if (error) throw error;
 

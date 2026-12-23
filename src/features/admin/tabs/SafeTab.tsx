@@ -10,6 +10,7 @@ import {
     Lock, ArrowRightLeft, MapPin, ChevronLeft, Layout, RotateCcw
 } from 'lucide-react';
 import { Card, Badge, Button, Input, DateRangePicker, UserAvatar } from '../../../components/ui';
+import { getSupplierInvoiceCashPayments, getSupplierSettledAmount, isSupplierDebtInvoice } from '../../../lib/supplierLedger';
 import { isAgentCashMovement } from '../../../lib/agentMovements';
 import { db } from '../../../lib/db';
 import { formatDate, formatTime, getTodayDateString } from '../../../lib/dateUtils';
@@ -112,8 +113,7 @@ export const SafeTab = () => {
             // Explicitly handle SAFE categories to ensure they appear
             const isSafeTx = ['SAFE_WITHDRAWAL', 'SAFE_DEPOSIT'].includes(tx.category);
             const isSupplierSafeTx = ['SUPPLIER_PAYMENT', 'SUPPLIER_DEPOSIT', 'SUPPLIER_WITHDRAWAL'].includes(tx.category);
-            const isInboundShipment = tx.category === 'TRANSPORT_IN' && tx.paidAmount > 0;
-            const isDirectExpense = ['SALARY', 'RENT', 'FOOD', 'DAILY_EXPENSE', 'ELECTRICITY'].includes(tx.category) || isSafeTx || isSupplierSafeTx || isInboundShipment;
+            const isDirectExpense = ['SALARY', 'RENT', 'FOOD', 'DAILY_EXPENSE', 'ELECTRICITY'].includes(tx.category) || isSafeTx || isSupplierSafeTx;
 
             if (isDirectExpense) {
                 const staff = db.users.find(u => u.fullName === tx.withdrawnBy);
@@ -121,7 +121,6 @@ export const SafeTab = () => {
                     SALARY: 'الرواتب', RENT: 'الإيجار', FOOD: 'الطعام', DAILY_EXPENSE: 'نثرية', ELECTRICITY: 'الطاقة',
                     SAFE_DEPOSIT: 'إيداع إداري', SAFE_WITHDRAWAL: 'سحب إداري',
                     SUPPLIER_PAYMENT: 'تسديد دين مورد', SUPPLIER_DEPOSIT: 'إيداع رصيد مورد', SUPPLIER_WITHDRAWAL: 'استرداد من مورد',
-                    TRANSPORT_IN: 'دفع شحنة واردة'
                 };
 
                 // Determine title/details
@@ -131,7 +130,6 @@ export const SafeTab = () => {
                 if (tx.category === 'SUPPLIER_PAYMENT') title = 'تسديد دين مورد';
                 if (tx.category === 'SUPPLIER_DEPOSIT') title = 'إيداع رصيد مورد';
                 if (tx.category === 'SUPPLIER_WITHDRAWAL') title = 'استرداد من مورد';
-                if (tx.category === 'TRANSPORT_IN') title = 'دفع شحنة واردة';
 
                 // Determine direction
                 const isInflow = tx.category === 'SAFE_DEPOSIT' || tx.category === 'SUPPLIER_WITHDRAWAL';
@@ -142,49 +140,44 @@ export const SafeTab = () => {
                     beneficiary = tx.notes?.split(':')[1]?.split('|')[0]?.trim() || 'الإدارة';
                 } else if (isSupplierSafeTx) {
                     beneficiary = tx.supplierName || tx.notes?.split(':')[1]?.split('|')[0]?.trim() || 'مورد';
-                } else if (isInboundShipment) {
-                    beneficiary = tx.supplierName || tx.source || 'شحنة واردة';
+
                 }
 
+                const cashAmount = isSupplierSafeTx ? Math.abs(getSupplierSettledAmount(tx)) : tx.amount || 0;
+                if (isSupplierSafeTx && !cashAmount) return;
                 events.push({
                     id: `fact-direct-${tx.id}`,
                     date: tx.date || new Date().toISOString(),
                     type: isInflow ? 'IN' : 'OUT',
-                    amount: tx.amount || 0,
+                    amount: cashAmount,
                     title: title,
-                    sourcePage: isSupplierSafeTx ? 'نظام الموردين' : (isInboundShipment ? 'اللوجستيات' : 'إدارة المصنع'),
-                    sourceTab: isSupplierSafeTx ? 'حركات المورد' : (isInboundShipment ? 'شحنات واردة' : (isSafeTx ? 'العمليات الإدارية' : 'المصروفات التشغيلية')),
-                    details: isInboundShipment ? withOptionalDetail(tx.notes || 'شحنة واردة', getMaterialName(tx)) : (tx.subType || tx.notes || categoryLabels[tx.category]),
+                    sourcePage: isSupplierSafeTx ? 'نظام الموردين' : 'إدارة المصنع',
+                    sourceTab: isSupplierSafeTx ? 'حركات المورد' : (isSafeTx ? 'العمليات الإدارية' : 'المصروفات التشغيلية'),
+                    details: tx.subType || tx.notes || categoryLabels[tx.category],
                     beneficiary: beneficiary,
                     user: { name: tx.withdrawnBy || 'موظف', avatarPath: staff?.avatar_path, avatarUrl: staff?.avatar_url },
                     isManual: isSafeTx, // Only manual SAFE entries are editable, supplier/logistics entries are locked
                     rawTx: tx
                 });
             } else if (tx.category !== 'INVENTORY') {
-                tx.paymentHistory?.forEach(pay => {
-                    if (tx.supplierId && pay.notes === 'تسديد موحد') {
-                        return;
-                    }
+                const payments = isSupplierDebtInvoice(tx) ? getSupplierInvoiceCashPayments(tx) : tx.paymentHistory;
+                payments?.forEach(pay => {
 
                     const staff = db.users.find(u => u.fullName === pay.addedBy);
                     const isOutboundShipmentPayment = tx.category === 'TRANSPORT_OUT';
                     const isInboundShipmentPayment = tx.category === 'TRANSPORT_IN';
                     const paymentTitle = tx.category === 'SUPPLIER'
                         ? 'شراء مواد'
-                        : (tx.category === 'INVENTORY'
-                            ? 'شراء مواد أولية'
-                            : (isOutboundShipmentPayment ? 'شحنة صادرة' : (isInboundShipmentPayment ? 'شحنة واردة' : 'أجور شحن')));
-                    const paymentDetail = tx.category === 'SUPPLIER' || tx.category === 'INVENTORY'
+                        : (isOutboundShipmentPayment ? 'شحنة صادرة' : (isInboundShipmentPayment ? 'شحنة واردة' : 'أجور شحن'));
+                    const paymentDetail = tx.category === 'SUPPLIER'
                         ? getMaterialName(tx)
                         : (tx.notes || tx.source || tx.province || tx.brokerName || tx.supplierName || '');
                     const sourcePage = isOutboundShipmentPayment || isInboundShipmentPayment ? 'لوجستيات' : 'إدارة المصنع';
                     const sourceTab = tx.category === 'SUPPLIER'
                         ? 'الموردين'
-                        : (tx.category === 'INVENTORY'
-                            ? 'المخزن والمواد'
-                            : (isOutboundShipmentPayment ? 'شحنات صادرة' : (isInboundShipmentPayment ? 'شحنات واردة' : 'اللوجستيات')));
+                        : (isOutboundShipmentPayment ? 'شحنات صادرة' : (isInboundShipmentPayment ? 'شحنات واردة' : 'اللوجستيات'));
                     events.push({
-                        id: `fact-pay-${pay.id}`,
+                        id: `fact-pay-${tx.id}-${pay.id}`,
                         date: pay.date || new Date().toISOString(),
                         type: 'OUT',
                         amount: pay.amount || 0,
@@ -192,7 +185,7 @@ export const SafeTab = () => {
                         sourcePage,
                         sourceTab,
                         details: withOptionalDetail(paymentTitle, paymentDetail),
-                        beneficiary: tx.category === 'INVENTORY' ? (tx.source || 'غير محدد') : (tx.supplierName || tx.brokerName || 'جهة خارجية'),
+                        beneficiary: tx.supplierName || tx.brokerName || tx.source || 'جهة خارجية',
                         user: { name: pay.addedBy || 'موظف', avatarPath: staff?.avatar_path, avatarUrl: staff?.avatar_url },
                         isManual: false,
                         rawTx: tx
