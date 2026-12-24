@@ -11,9 +11,10 @@ interface Props {
     onConfirm: (mode: DeleteTxMode) => void;
     onCancel: () => void;
     busy: boolean;
+    error?: string;
 }
 
-export function SupplierMovementDeleteDialog({ transaction, onConfirm, onCancel, busy }: Props) {
+export function SupplierMovementDeleteDialog({ transaction, onConfirm, onCancel, busy, error }: Props) {
     const dialog = useRef<HTMLDialogElement>(null);
     const cancel = useRef<HTMLButtonElement>(null);
     useEffect(() => {
@@ -24,6 +25,7 @@ export function SupplierMovementDeleteDialog({ transaction, onConfirm, onCancel,
     }, []);
     const received = Math.max(0, getSupplierSettledAmount(transaction));
     const withdrawal = transaction.category === 'SUPPLIER_WITHDRAWAL';
+    const credit = transaction.category === 'SUPPLIER_CREDIT';
     return (
         <dialog ref={dialog} aria-labelledby="supplier-delete-title"
             onCancel={event => { event.preventDefault(); if (!busy) onCancel(); }}
@@ -59,6 +61,10 @@ export function SupplierMovementDeleteDialog({ transaction, onConfirm, onCancel,
                         </div>
                     </div>
 
+                    {credit && <p className="text-sm font-bold text-gray-700">
+                        إلغاء التسوية يعيد مبلغ التوزيع ({Number(transaction.supplierAllocatedAmount || 0).toLocaleString()} دولار) إلى الدين على الفواتير المرتبطة. رصيد الصندوق يبقى كما هو.
+                    </p>}
+                    {error && <p role="alert" className="text-sm font-bold text-red-700">{error}</p>}
                     <div className="space-y-3">
                         {received > 0 && <button disabled={busy}
                             onClick={() => onConfirm('RETURN_TO_SUPPLIER')}
@@ -68,7 +74,7 @@ export function SupplierMovementDeleteDialog({ transaction, onConfirm, onCancel,
                                 <RefreshCcw size={22} className="shrink-0" />
                                 <span>
                                     <span className="block font-black text-sm">حذف مع إرجاع المبلغ للمورد</span>
-                                    <span className="block text-[10px] text-red-100 font-bold mt-1">يبقى الواصل رصيداً مستقلاً للمورد</span>
+                                    <span className="block text-[10px] text-red-100 font-bold mt-1">{credit ? 'يُسجّل المبلغ رصيداً غير نقدي متاحاً في حساب المورد' : 'يبقى الواصل رصيداً مستقلاً للمورد'}</span>
                                 </span>
                             </span>
                             <span className="font-mono font-black text-lg" dir="ltr">${received.toLocaleString()}</span>
@@ -81,7 +87,7 @@ export function SupplierMovementDeleteDialog({ transaction, onConfirm, onCancel,
                             <span className="flex items-center gap-3">
                                 <Banknote size={22} className="text-emerald-600 shrink-0" />
                                 <span>
-                                    <span className="block font-black text-sm">{received > 0 ? 'حذف مع الاحتفاظ بالمبلغ' : 'إلغاء الحركة'}</span>
+                                    <span className="block font-black text-sm">{credit ? 'إلغاء التسوية دون إرجاع رصيد' : received > 0 ? 'حذف مع الاحتفاظ بالمبلغ' : 'إلغاء الحركة'}</span>
                                     <span className="block text-[10px] text-gray-400 font-bold mt-1">{withdrawal ? 'يُعكس السحب في حساب المورد' : received > 0 ? 'يُلغى الواصل ولا يبقى رصيداً للمورد' : 'تُلغى الحركة من حساب المورد'}</span>
                                 </span>
                             </span>

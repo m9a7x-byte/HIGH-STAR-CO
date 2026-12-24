@@ -1,5 +1,11 @@
 import type { FactoryPaymentLog, FactoryTransaction } from '../types';
 
+export const getSupplierMovementSnapshot = (tx: FactoryTransaction) => ({
+    category: tx.category, amount: tx.amount, paid: tx.paidAmount ?? 0,
+    history: tx.paymentHistory ?? [], notes: tx.notes ?? '', allocated: tx.supplierAllocatedAmount ?? null,
+    retained: tx.supplierRetainedAmount ?? 0, locked: tx.isLocked ?? false
+});
+
 const invoiceCategories = ['SUPPLIER', 'CUSTOMS', 'TRANSPORT_IN'];
 export const isSupplierDebtInvoice = (tx: FactoryTransaction) => invoiceCategories.includes(tx.category);
 export const isSupplierAccountMovement = (tx: FactoryTransaction) =>
