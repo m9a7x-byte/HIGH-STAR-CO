@@ -32,7 +32,7 @@ test('supplier ledger operations on PostgreSQL', async t => {
     `);
     await db.exec(migration);
     const migrationsDir = new URL('../supabase/migrations/', import.meta.url);
-    for (const name of ['supplier_noncash_credit_category', 'supplier_noncash_credit_releases']) {
+    for (const name of ['supplier_noncash_credit_category', 'supplier_noncash_credit_releases', 'manage_unlocked_supplier_credit']) {
       const matches = readdirSync(migrationsDir).filter(file => file.endsWith('_' + name + '.sql'));
       assert.equal(matches.length,1);
       await db.exec(readFileSync(new URL(matches[0],migrationsDir),'utf8'));
@@ -60,6 +60,68 @@ test('supplier ledger operations on PostgreSQL', async t => {
       await db.exec('RESET ROLE; TRUNCATE private.supplier_ledger_events, factory_transactions, audit_logs RESTART IDENTITY; SET ROLE authenticated;');
     };
 
+    const manageCredit = async (id, action, snapshot, amount = null, notes = null) => (await rows(
+      'SELECT manage_supplier_credit(1,$1,$2,$3,$4,$5) AS result',[id,action,JSON.stringify(snapshot),amount,notes]))[0].result;
+    for (const mode of ['RETURN_TO_SUPPLIER','KEEP_AMOUNT']) {
+      await t.test('unlocked credit edit and cancellation: ' + mode,async () => {
+        await clean();
+        await db.exec('RESET ROLE');
+        const [credit] = await rows(`INSERT INTO factory_transactions(category,supplier_id,is_locked,amount,supplier_allocated_amount,supplier_retained_amount)
+          VALUES('SUPPLIER_CREDIT',1,true,5667.30,5662.30,5) RETURNING id`);
+        const link = amount => ({amount,notes:'تسديد موحد',supplierPaymentId:String(credit.id)});
+        const direct = {amount:6,notes:'واصل'};
+        const a = await seed('CUSTOMS',1940,1939,[link(1933),direct]);
+        const b = await seed('CUSTOMS',1780,1780,[link(1780)]);
+        const c = await seed('TRANSPORT_IN',2000,1949.3,[link(1949.3)]);
+        await db.exec(`UPDATE profiles SET role='SUPERVISOR',permissions='{EDIT_FACTORY_LOG,DELETE_FACTORY_SUP}'; SET ROLE authenticated`);
+        await assert.rejects(manageCredit(credit.id,mode,await state(credit.id)),/مقفلة/);
+        await db.exec('RESET ROLE');
+        await rows('UPDATE factory_transactions SET is_locked=false WHERE id=$1',[credit.id]);
+        await db.exec('SET ROLE authenticated');
+        const original = await state(credit.id);
+        await assert.rejects(rows('UPDATE factory_transactions SET amount=6000 WHERE id=$1',[credit.id]),/قيد تسوية/);
+        await assert.rejects(manageCredit(credit.id,'EDIT',original,5667.29,'updated'),/يغطي/);
+        await db.exec("UPDATE profiles SET permissions='{DELETE_FACTORY_SUP}'");
+        await assert.rejects(manageCredit(credit.id,'EDIT',original,5700,'updated'),/صلاحية/);
+        await db.exec("UPDATE profiles SET permissions='{EDIT_FACTORY_LOG}'");
+        await assert.rejects(manageCredit(credit.id,mode,original),/صلاحية/);
+        await db.exec("UPDATE profiles SET permissions='{EDIT_FACTORY_LOG,DELETE_FACTORY_SUP}'");
+        await manageCredit(credit.id,'EDIT',original,5700,'updated');
+        await manageCredit(credit.id,'EDIT',original,5700,'updated');
+        await assert.rejects(manageCredit(credit.id,'EDIT',original,5750,'stale'),/تغيّرت/);
+        await assert.rejects(manageCredit(credit.id,mode,original),/تغيّرت/);
+        assert.equal((await state(a)).paid,1939);
+        const edited = await state(credit.id);
+        assert.equal(edited.notes,'updated');
+        assert.equal(edited.allocated,5662.3);
+        const result = await manageCredit(credit.id,mode,edited);
+        assert.deepEqual(await manageCredit(credit.id,mode,edited),result);
+        assert.equal(await state(credit.id),undefined);
+        assert.deepEqual((await state(a)).history,[direct]);
+        assert.equal((await state(a)).paid,6);
+        assert.equal((await state(b)).paid,0);
+        assert.equal((await state(c)).paid,0);
+        assert.equal(result.reversedInvoices.length,3);
+        assert.equal(result.returnedAmount,mode==='RETURN_TO_SUPPLIER'?5695:0);
+        assert.deepEqual(await rows("SELECT amount::float,is_locked,supplier_allocated_amount::float AS allocated FROM factory_transactions WHERE category='SUPPLIER_CREDIT'"),
+          mode==='RETURN_TO_SUPPLIER'?[{amount:5695,is_locked:true,allocated:0}]:[]);
+        assert.equal((await rows("SELECT count(*)::int AS n FROM factory_transactions WHERE category='SUPPLIER_PAYMENT'"))[0].n,0);
+        assert.equal((await rows('SELECT count(*)::int AS n FROM audit_logs'))[0].n,2);
+      });
+    }
+    await t.test('inconsistent noncash allocation rolls back every invoice reversal',async () => {
+      await clean();
+      await db.exec('RESET ROLE');
+      const [credit] = await rows(`INSERT INTO factory_transactions(category,supplier_id,is_locked,amount,supplier_allocated_amount)
+        VALUES('SUPPLIER_CREDIT',1,false,100,95) RETURNING id`);
+      const invoice = await seed('CUSTOMS',100,90,[{amount:90,supplierPaymentId:String(credit.id)}]);
+      await db.exec('SET ROLE authenticated');
+      await assert.rejects(manageCredit(credit.id,'RETURN_TO_SUPPLIER',await state(credit.id)),/لا يطابق/);
+      assert.equal((await state(invoice)).paid,90);
+      assert.equal((await state(credit.id)).allocated,95);
+      assert.equal((await rows('SELECT count(*)::int AS n FROM audit_logs'))[0].n,0);
+      await db.exec("UPDATE profiles SET role='ADMIN',permissions='{ADD_FACTORY_SUP,DELETE_FACTORY_LOG,DELETE_FACTORY_SUP}'");
+    });
     for (const mode of ['RETURN_TO_SUPPLIER','KEEP_AMOUNT']) {
       await t.test('verified noncash supplier allocation: ' + mode, async () => {
         await clean();

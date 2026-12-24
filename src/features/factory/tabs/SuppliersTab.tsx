@@ -7,6 +7,7 @@ import { Card, Badge, Button, Input, DateRangePicker } from '../../../components
 import { PhoneInput } from '../../../components/ui/PhoneInput';
 
 import { SupplierMovementDeleteDialog, type DeleteTxMode } from '../components/SupplierMovementDeleteDialog';
+import { SupplierCreditEditDialog } from '../components/SupplierCreditEditDialog';
 import { isSupplierLedgerMovement, isSupplierDebtInvoice, isSupplierAccountMovement, getSupplierStandaloneInvoicePaidAmount,
     getSupplierBilledDebtAmount, getSupplierDebtAmount, getSupplierSettledAmount, getSupplierNetAmount } from '../../../lib/supplierLedger';
 import type { PermissionKey } from '../../../lib/permissions';
@@ -70,6 +71,8 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
     };
     const endWrite = () => { pending.current = false; setBusy(false); };
     const [deleteTxModal, setDeleteTxModal] = useState<FactoryTransaction | null>(null);
+    const [editCredit, setEditCredit] = useState<FactoryTransaction | null>(null);
+    const [movementError, setMovementError] = useState('');
 
     const suppliers = useMemo(() => db.getSuppliers(), [refreshTrigger, localRefresh]);
 
@@ -294,7 +297,20 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
     };
 
     const handleOpenDeleteTx = (tx: FactoryTransaction) => {
+        setMovementError('');
         setDeleteTxModal(tx);
+    };
+
+    const saveCredit = async (amount: number, notes: string) => {
+        if (!editCredit || !user || !beginWrite()) return;
+        setMovementError('');
+        try {
+            await db.manageSupplierCredit(editCredit, 'EDIT', amount, notes);
+            setEditCredit(null);
+            toast.success('تم تعديل تسوية المورد');
+        } catch (err: any) {
+            setMovementError(err.message || 'تعذر تعديل تسوية المورد');
+        } finally { endWrite(); }
     };
 
     const executeDeleteTx = async (mode: DeleteTxMode) => {
@@ -304,7 +320,7 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
             toast.success(mode === 'RETURN_TO_SUPPLIER' ? 'تم حذف الحركة وإرجاع المبلغ للمورد' : 'تم إلغاء الحركة');
             setDeleteTxModal(null);
         } catch (err: any) {
-            toast.error('فشل حذف الحركة', err.message || 'تعذر تنفيذ العملية');
+            setMovementError(err.message || 'تعذر حذف الحركة');
         } finally { endWrite(); }
     };
 
@@ -428,8 +444,10 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                                     const isPaidOnly = !isDebtInvoice && paidAmount > 0 && debtAmount === 0;
                                     const isDebtOnly = debtAmount > 0 && paidAmount === 0;
                                     const mayChangeInvoice = !tx.isLocked || isAdmin;
-                                    const canEditFinance = isDebtInvoice && mayChangeInvoice && hasPerm('EDIT_FACTORY_LOG');
-                                    const canDelete = isDebtInvoice ? mayChangeInvoice && hasPerm('DELETE_FACTORY_LOG') : tx.category !== 'SUPPLIER_CREDIT' && hasPerm('DELETE_FACTORY_SUP');
+                                    const isCredit = tx.category === 'SUPPLIER_CREDIT';
+                                    const unlockedCredit = isCredit && tx.isLocked === false;
+                                    const canEditFinance = ((isDebtInvoice && mayChangeInvoice) || unlockedCredit) && hasPerm('EDIT_FACTORY_LOG');
+                                    const canDelete = isDebtInvoice ? mayChangeInvoice && hasPerm('DELETE_FACTORY_LOG') : (!isCredit || unlockedCredit) && hasPerm('DELETE_FACTORY_SUP');
                                     const movementUser = getMovementUser(tx);
                                     return (
                                         <tr key={tx.id} className="hover:bg-blue-50/20 transition-all group">
@@ -472,17 +490,22 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                                             <td className="p-6 text-center">
                                                 <div className="flex items-center justify-center gap-2">
                                                     <button
-                                                        onClick={() => canEditFinance && onOpenModal(tx.category, { tx })}
+                                                        onClick={() => {
+                                                            if (isCredit) {
+                                                                setMovementError('');
+                                                                setEditCredit(tx);
+                                                            } else onOpenModal(tx.category, { tx });
+                                                        }}
                                                         disabled={!canEditFinance}
                                                         className={`p-2.5 rounded-xl border transition-all ${canEditFinance ? 'bg-white text-blue-600 border-gray-200 hover:bg-blue-50 hover:shadow-md' : 'bg-gray-50 text-gray-200 border-gray-100 cursor-not-allowed'}`}
-                                                        title={!isDebtInvoice ? 'حركة مالية مباشرة' : canEditFinance ? 'تعديل مبلغ الفاتورة وبياناتها' : 'تعديل الفاتورة غير متاح'}
+                                                        title={isCredit ? 'تعديل التسوية غير النقدية' : !isDebtInvoice ? 'حركة مالية مباشرة' : canEditFinance ? 'تعديل مبلغ الفاتورة وبياناتها' : 'تعديل الفاتورة غير متاح'}
                                                     >
                                                         <Edit3 size={18} />
                                                     </button>
                                                     <button
                                                         disabled={!canDelete} onClick={() => handleOpenDeleteTx(tx)}
                                                         className="p-2.5 bg-white text-red-500 border border-gray-200 rounded-xl hover:bg-red-500 hover:text-white transition-all shadow-sm"
-                                                        title={tx.category === 'SUPPLIER_CREDIT' ? 'تسوية غير نقدية محفوظة في سجل المورد' : 'حذف الحركة'}
+                                                        title={isCredit && !unlockedCredit ? 'تسوية غير نقدية محفوظة في سجل المورد' : 'حذف الحركة'}
                                                     >
                                                         <Trash2 size={18} />
                                                     </button>
@@ -527,7 +550,8 @@ export const SuppliersTab = ({ refreshTrigger, onOpenModal }: SuppliersTabProps)
                     </div>
                 )}
 
-                {deleteTxModal && <SupplierMovementDeleteDialog transaction={deleteTxModal} onConfirm={executeDeleteTx} onCancel={() => setDeleteTxModal(null)} busy={busy} />}
+                {editCredit && <SupplierCreditEditDialog transaction={editCredit} onSave={saveCredit} onCancel={() => setEditCredit(null)} busy={busy} error={movementError} />}
+                {deleteTxModal && <SupplierMovementDeleteDialog transaction={deleteTxModal} onConfirm={executeDeleteTx} onCancel={() => setDeleteTxModal(null)} busy={busy} error={movementError} />}
             </div>
         );
     }

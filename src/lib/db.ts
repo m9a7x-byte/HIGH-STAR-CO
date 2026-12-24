@@ -14,6 +14,7 @@ import type { FactoryMaterial } from './factoryMaterials';
 import { planAgentMovement } from './agentMovements';
 import type { MovementMode } from './agentMovements';
 import { clearSecureSession } from './sessionSecurity';
+import { getSupplierMovementSnapshot } from './supplierLedger';
 
 type Listener = () => void;
 export type OrderCatalogProduct = Pick<Product, 'id' | 'prices' | 'category'> & {
@@ -154,16 +155,23 @@ class SupabaseService {
   }
 
   async removeSupplierMovement(_userId: string | number, tx: FactoryTransaction, mode: 'RETURN_TO_SUPPLIER' | 'KEEP_AMOUNT') {
-    const expected = {
-      category: tx.category, amount: tx.amount, paid: tx.paidAmount ?? 0,
-      history: tx.paymentHistory ?? [], notes: tx.notes ?? '', allocated: tx.supplierAllocatedAmount ?? null,
-      retained: tx.supplierRetainedAmount ?? 0, locked: tx.isLocked ?? false
-    };
+    if (tx.category === 'SUPPLIER_CREDIT') return this.manageSupplierCredit(tx, mode);
     const { error } = await supabase.rpc('remove_supplier_movement', {
-      p_supplier_id: tx.supplierId, p_tx_id: tx.id, p_mode: mode, p_expected: expected
+      p_supplier_id: tx.supplierId, p_tx_id: tx.id, p_mode: mode, p_expected: getSupplierMovementSnapshot(tx)
     });
     if (error) throw error;
     await this.fetchFactoryTransactions();
+  }
+
+  async manageSupplierCredit(tx: FactoryTransaction, action: 'EDIT' | 'RETURN_TO_SUPPLIER' | 'KEEP_AMOUNT',
+    amount: number | null = null, notes: string | null = null) {
+    const { error } = await supabase.rpc('manage_supplier_credit', {
+      p_supplier_id: tx.supplierId, p_tx_id: tx.id, p_action: action,
+      p_expected: getSupplierMovementSnapshot(tx), p_amount: amount, p_notes: notes
+    });
+    // Also refresh after a conflict so reopening the dialog uses the current ledger.
+    await this.fetchFactoryTransactions();
+    if (error) throw error;
   }
 
   async toggleLockSupplierTransaction(userId: string, txId: string | number, isLocked: boolean) {
