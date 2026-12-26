@@ -32,7 +32,7 @@ test('supplier ledger operations on PostgreSQL', async t => {
     `);
     await db.exec(migration);
     const migrationsDir = new URL('../supabase/migrations/', import.meta.url);
-    for (const name of ['supplier_noncash_credit_category', 'supplier_noncash_credit_releases', 'manage_unlocked_supplier_credit']) {
+    for (const name of ['supplier_noncash_credit_category', 'supplier_noncash_credit_releases', 'manage_unlocked_supplier_credit', 'unlock_returned_supplier_credit']) {
       const matches = readdirSync(migrationsDir).filter(file => file.endsWith('_' + name + '.sql'));
       assert.equal(matches.length,1);
       await db.exec(readFileSync(new URL(matches[0],migrationsDir),'utf8'));
@@ -104,9 +104,20 @@ test('supplier ledger operations on PostgreSQL', async t => {
         assert.equal(result.reversedInvoices.length,3);
         assert.equal(result.returnedAmount,mode==='RETURN_TO_SUPPLIER'?5695:0);
         assert.deepEqual(await rows("SELECT amount::float,is_locked,supplier_allocated_amount::float AS allocated FROM factory_transactions WHERE category='SUPPLIER_CREDIT'"),
-          mode==='RETURN_TO_SUPPLIER'?[{amount:5695,is_locked:true,allocated:0}]:[]);
+          mode==='RETURN_TO_SUPPLIER'?[{amount:5695,is_locked:false,allocated:0}]:[]);
         assert.equal((await rows("SELECT count(*)::int AS n FROM factory_transactions WHERE category='SUPPLIER_PAYMENT'"))[0].n,0);
         assert.equal((await rows('SELECT count(*)::int AS n FROM audit_logs'))[0].n,2);
+        if (mode === 'RETURN_TO_SUPPLIER') {
+          const returnedId = result.replacementId;
+          await manageCredit(returnedId,'EDIT',await state(returnedId),5695,'Updated returned credit');
+          const returned = await state(returnedId);
+          assert.equal(returned.notes,'Updated returned credit');
+          const next = await manageCredit(returnedId,'RETURN_TO_SUPPLIER',returned);
+          assert.deepEqual(await manageCredit(returnedId,'RETURN_TO_SUPPLIER',returned),next);
+          assert.equal((await state(next.replacementId)).locked,false);
+          await manageCredit(next.replacementId,'KEEP_AMOUNT',await state(next.replacementId));
+          assert.deepEqual(await rows("SELECT id FROM factory_transactions WHERE category='SUPPLIER_CREDIT'"),[]);
+        }
       });
     }
     await t.test('inconsistent noncash allocation rolls back every invoice reversal',async () => {
